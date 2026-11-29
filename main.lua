@@ -303,8 +303,13 @@ function love.load(args)
 end
 
 function love.update(dt)
+    dt = dt or 0
     swallowText = false
     if (help and help.visible) or pendingCloseIdx then return end
+
+    if search and search.update then
+        search.update(dt)
+    end
 
     autosaveTimer = autosaveTimer + dt
     if autosaveTimer >= AUTOSAVE_INTERVAL then
