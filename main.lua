@@ -311,6 +311,13 @@ function love.update(dt)
         search.update(dt)
     end
 
+    -- Processa o timer de debounced error checking de cada tab aberta
+    for _, tab in ipairs(tabs) do
+        if tab and tab.update then
+            tab:update(dt)
+        end
+    end
+
     autosaveTimer = autosaveTimer + dt
     if autosaveTimer >= AUTOSAVE_INTERVAL then
         autosaveTimer = 0
@@ -338,7 +345,6 @@ function love.mousepressed(mx, my, button)
     local activeTab = getActiveTab()
     if not activeTab then return end
 
-    -- ROTA DE CLIQUE DO SEARCH (Next, Previous, Close)
     if search and (search.visible or search.ativo) and search.mousepressed then
         if search.mousepressed(mx, my, button, activeTab) then
             return
@@ -774,7 +780,7 @@ local function drawPane(tab, offsetX, paneW, isFocused)
 
     love.graphics.setScissor(offsetX, barH, paneW, h - barH - 34)
 
-    -- Editor background & gutter separation
+    -- Background & gutter
     love.graphics.setColor(0.12, 0.13, 0.17)
     love.graphics.rectangle("fill", offsetX, barH, paneW, h - barH - 34)
 
@@ -784,9 +790,15 @@ local function drawPane(tab, offsetX, paneW, isFocused)
     love.graphics.setColor(0.18, 0.20, 0.26)
     love.graphics.line(offsetX + 50, barH, offsetX + 50, h - 34)
 
-    for i, line in ipairs(tab.lines) do
-        line = tostring(line or "")
-        local y = topY + (i - 1 - (tab.scrollY or 0)) * lineH
+    -- CULLING: Varre APENAS as linhas dentro do campo de visão da janela
+    local scrollY = tab.scrollY or 0
+    local startLine = math.max(1, math.floor(scrollY) + 1)
+    local visibleCount = math.ceil((h - barH - 34) / lineH) + 2
+    local endLine = math.min(#tab.lines, startLine + visibleCount)
+
+    for i = startLine, endLine do
+        local line = tostring(tab.lines[i] or "")
+        local y = topY + (i - 1 - scrollY) * lineH
 
         if y + lineH >= barH and y <= h - 34 then
             -- Error indicator
@@ -812,18 +824,17 @@ local function drawPane(tab, offsetX, paneW, isFocused)
                 love.graphics.rectangle("fill", x1, y, math.max(6, x2 - x1), lineH)
             end
 
-            -- SEARCH OCCURRENCE HIGHLIGHTS
-            if search and (search.visible or search.ativo) and search.matches then
-                for idx, m in ipairs(search.matches) do
-                    if m.row == i then
+            -- SEARCH HIGHLIGHTS (Lookup imediato O(1) apenas para a linha atual)
+            if search and (search.visible or search.ativo) and search.byRow then
+                local rowMatches = search.byRow[i]
+                if rowMatches then
+                    for _, m in ipairs(rowMatches) do
                         local xMatch = offsetX + 60 + safeWidth(codeFont, safeSub(line, 1, m.col - 1))
                         local wMatch = safeWidth(codeFont, safeSub(line, m.col, m.col + m.len - 1))
-                        if idx == search.matchIdx then
-                            -- Active match (Bright Amber)
+                        if m.idx == search.matchIdx then
                             love.graphics.setColor(0.95, 0.70, 0.15, 0.85)
                             love.graphics.rectangle("fill", xMatch, y, wMatch, lineH, 2, 2)
                         else
-                            -- Other matches (Soft Yellow outline)
                             love.graphics.setColor(0.75, 0.65, 0.20, 0.35)
                             love.graphics.rectangle("fill", xMatch, y, wMatch, lineH, 2, 2)
                         end
@@ -839,7 +850,7 @@ local function drawPane(tab, offsetX, paneW, isFocused)
             end
             love.graphics.printf(tostring(i), offsetX + 4, y, 40, "right")
 
-            -- Syntax-highlighted text
+            -- Syntax text
             love.graphics.setColor(1, 1, 1)
             local coloredText = line
             if syntax and syntax.highlightSyntax then
@@ -850,7 +861,7 @@ local function drawPane(tab, offsetX, paneW, isFocused)
         end
     end
 
-    -- Cursor rendering (Neon Cyan)
+    -- Cursor
     if isFocused and math.floor(love.timer.getTime() * 2) % 2 == 0 then
         local line = tab.lines[tab.cy] or ""
         local cx = tab.cx or 1
@@ -948,3 +959,4 @@ function love.errorhandler(msg)
         love.graphics.present()
     end
 end
+

@@ -1,4 +1,6 @@
--- tab.lua
+-- =========================================================================
+-- TAB.LUA — Tab Buffer with Debounced Error Check & Native Safety
+-- =========================================================================
 local utf8 = require("utf8")
 local compileChunk = loadstring or load
 
@@ -7,6 +9,23 @@ tab.__index = tab
 
 local INDENT_STR = "    "
 local INDENT_SIZE = #INDENT_STR
+
+-- Cache estático do binário Luau para nunca chamar command -v repetidamente
+local luauBin = nil
+local luauChecked = false
+
+local function getLuauBin()
+    if not luauChecked then
+        luauChecked = true
+        local handle = io.popen("command -v luau-analyze 2>/dev/null || command -v luau 2>/dev/null")
+        if handle then
+            local p = handle:read("*l")
+            handle:close()
+            if p and p ~= "" then luauBin = p end
+        end
+    end
+    return luauBin
+end
 
 local function cloneLines(lines)
     local copy = {}
@@ -32,26 +51,27 @@ function tab:new(name, lines, filepath)
     if #initialLines == 0 then initialLines = { "" } end
 
     local initialName = name or "untitled.lua"
-    -- Auto detection by file suffix 
     local detectedMode = (initialName:match("%.luau$") or (filepath and filepath:match("%.luau$"))) and "luau" or "lua"
 
     local instance = setmetatable({
-        name         = initialName,
-        filepath     = filepath,
-        lines        = initialLines,
-        cx           = 1,
-        cy           = 1,
-        selStart     = nil,
-        selEnd       = nil,
-        errorLine    = nil,
-        errorMsg     = nil,
-        history      = {},
-        histIdx      = 0,
-        savedIdx     = 0,
-        scrollY      = 0,
-        renaming     = false,
-        renameBuffer = "",
-        mode         = detectedMode -- "lua" or "luau"
+        name               = initialName,
+        filepath           = filepath,
+        lines              = initialLines,
+        cx                 = 1,
+        cy                 = 1,
+        selStart           = nil,
+        selEnd             = nil,
+        errorLine          = nil,
+        errorMsg           = nil,
+        errorCheckPending  = false,
+        errorTimer         = 0,
+        history            = {},
+        histIdx            = 0,
+        savedIdx           = 0,
+        scrollY            = 0,
+        renaming           = false,
+        renameBuffer       = "",
+        mode               = detectedMode
     }, self)
 
     instance:checkErrors()
@@ -64,6 +84,21 @@ function tab:toggleMode()
     self.mode = (self.mode == "lua") and "luau" or "lua"
     self:checkErrors()
     return self.mode
+end
+
+function tab:requestErrorCheck()
+    self.errorCheckPending = true
+    self.errorTimer = 0.35 -- Dispara apenas 350ms após você parar de digitar
+end
+
+function tab:update(dt)
+    if self.errorCheckPending then
+        self.errorTimer = self.errorTimer - dt
+        if self.errorTimer <= 0 then
+            self.errorCheckPending = false
+            self:checkErrors()
+        end
+    end
 end
 
 function tab:startRename()
@@ -110,7 +145,6 @@ function tab:confirmRename(projectDir)
     return true
 end
 
--- Anti-crash verification: Luau Linux native validation support
 function tab:checkErrors()
     local code = table.concat(self.lines, "\n")
 
@@ -124,12 +158,8 @@ function tab:checkErrors()
             self.errorMsg = nil
         end
     elseif self.mode == "luau" then
-        -- In case luau's native utils is installed in Linux, this is validated through it
-        local handle = io.popen("command -v luau-analyze 2>/dev/null || command -v luau 2>/dev/null")
-        local binPath = handle and handle:read("*l")
-        if handle then handle:close() end
-
-        if binPath and binPath ~= "" then
+        local binPath = getLuauBin()
+        if binPath then
             local tmp = os.tmpname()
             local f = io.open(tmp, "w")
             if f then
@@ -150,7 +180,6 @@ function tab:checkErrors()
                 end
             end
         else
-            -- Don't hit false errors on Luau
             self.errorLine = nil
             self.errorMsg = nil
         end
@@ -160,7 +189,7 @@ end
 function tab:delete()
     if self:getSelectionRange() then
         self:deleteSelection()
-        self:checkErrors()
+        self:requestErrorCheck()
         self:saveHistory()
         return
     end
@@ -173,7 +202,7 @@ function tab:delete()
         self.lines[self.cy] = line .. self.lines[self.cy + 1]
         table.remove(self.lines, self.cy + 1)
     end
-    self:checkErrors()
+    self:requestErrorCheck()
     self:saveHistory()
 end
 
@@ -195,7 +224,7 @@ function tab:undo()
     self.lines = cloneLines(state.lines)
     self.cx, self.cy = state.cx, state.cy
     self:clearSelection()
-    self:checkErrors()
+    self:requestErrorCheck()
 end
 
 function tab:redo()
@@ -205,7 +234,7 @@ function tab:redo()
     self.lines = cloneLines(state.lines)
     self.cx, self.cy = state.cx, state.cy
     self:clearSelection()
-    self:checkErrors()
+    self:requestErrorCheck()
 end
 
 function tab:isModified()
@@ -233,13 +262,13 @@ function tab:insertText(text)
         end
     end
 
-    self:checkErrors()
+    self:requestErrorCheck()
     self:saveHistory()
 end
 
 function tab:backspace()
     if self:deleteSelection() then
-        self:checkErrors()
+        self:requestErrorCheck()
         self:saveHistory()
         return
     end
@@ -257,7 +286,7 @@ function tab:backspace()
         self.lines[self.cy] = self.lines[self.cy] .. rest
     end
 
-    self:checkErrors()
+    self:requestErrorCheck()
     self:saveHistory()
 end
 
@@ -282,7 +311,7 @@ function tab:newLine()
     table.insert(self.lines, self.cy + 1, indent .. after)
     self.cy = self.cy + 1
     self.cx = #indent + 1
-    self:checkErrors()
+    self:requestErrorCheck()
     self:saveHistory()
 end
 
@@ -299,7 +328,7 @@ function tab:indent()
         self.lines[self.cy] = before .. INDENT_STR .. after
         self.cx             = self.cx + INDENT_SIZE
     end
-    self:checkErrors()
+    self:requestErrorCheck()
     self:saveHistory()
 end
 
@@ -327,7 +356,7 @@ function tab:unindent()
             if i == self.cy then self.cx = math.max(1, self.cx - removed) end
         end
     end
-    self:checkErrors()
+    self:requestErrorCheck()
     self:saveHistory()
 end
 
@@ -391,7 +420,7 @@ function tab:cut()
     local text = self:getSelectedText()
     if not text then return nil end
     self:deleteSelection()
-    self:checkErrors()
+    self:requestErrorCheck()
     self:saveHistory()
     return text
 end
@@ -419,7 +448,7 @@ function tab:paste(text)
         self.cx = #lastLine + 1
     end
 
-    self:checkErrors()
+    self:requestErrorCheck()
     self:saveHistory()
 end
 
@@ -428,7 +457,7 @@ function tab:duplicateLine()
     table.insert(self.lines, self.cy + 1, currentLine)
     self.cy = self.cy + 1
     self:clearSelection()
-    self:checkErrors()
+    self:requestErrorCheck()
     self:saveHistory()
 end
 
@@ -441,4 +470,3 @@ function tab:selectAll()
 end
 
 return tab
-

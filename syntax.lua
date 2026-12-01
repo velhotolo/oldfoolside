@@ -1,19 +1,21 @@
--- syntax.lua
+-- =========================================================================
+-- SYNTAX.LUA — Crash-Proof Syntax Highlighter with UTF-8 Safety & Cache
+-- =========================================================================
 local syntax = {}
 
 local palette = {
-    normal      = { 0.85, 0.87, 0.92 }, -- Off-white text
-    decl        = { 0.40, 0.75, 1.00 }, -- Sky blue: local, require, type
-    func        = { 0.78, 0.45, 0.95 }, -- Purple/Magenta: function, defs
-    flow        = { 0.95, 0.45, 0.35 }, -- Coral/Orange: if, then, while, for
-    ret         = { 0.95, 0.30, 0.40 }, -- Crimson: return, break
-    bool        = { 1.00, 0.60, 0.20 }, -- Warm Orange: true, false, nil
-    types       = { 0.25, 0.85, 0.75 }, -- Cyan/Teal: number, string, boolean
-    builtins    = { 0.90, 0.82, 0.35 }, -- Soft Gold: task, game, math, Vector3
-    comment     = { 0.42, 0.46, 0.58 }, -- Muted Slate: -- comments
-    str         = { 0.58, 0.88, 0.45 }, -- Emerald Green: strings "...", '...', `...`
-    number      = { 1.00, 0.75, 0.40 }, -- Amber: numeric literals
-    punct       = { 0.55, 0.60, 0.70 }, -- Punctuation & operators
+    normal   = { 0.85, 0.87, 0.92 },    -- Off-white text
+    decl     = { 0.40, 0.75, 1.00 },    -- Sky blue: local, require, type
+    func     = { 0.78, 0.45, 0.95 },    -- Purple/Magenta: function, defs
+    flow     = { 0.95, 0.45, 0.35 },    -- Coral/Orange: if, then, while, for
+    ret      = { 0.95, 0.30, 0.40 },    -- Crimson: return, break
+    bool     = { 1.00, 0.60, 0.20 },    -- Warm Orange: true, false, nil
+    types    = { 0.25, 0.85, 0.75 },    -- Cyan/Teal: number, string, boolean
+    builtins = { 0.90, 0.82, 0.35 },    -- Soft Gold: task, game, math, Vector3
+    comment  = { 0.42, 0.46, 0.58 },    -- Muted Slate: -- comments
+    str      = { 0.58, 0.88, 0.45 },    -- Emerald Green: strings "...", '...', `...`
+    number   = { 1.00, 0.75, 0.40 },    -- Amber: numeric literals
+    punct    = { 0.55, 0.60, 0.70 },    -- Punctuation & operators
 }
 
 local keywords = {
@@ -65,7 +67,6 @@ local keywords = {
     ["script"]    = palette.builtins,
     ["math"]      = palette.builtins,
     ["table"]     = palette.builtins,
-    ["string"]    = palette.builtins,
     ["Vector3"]   = palette.builtins,
     ["CFrame"]    = palette.builtins,
     ["Instance"]  = palette.builtins,
@@ -74,9 +75,23 @@ local keywords = {
     ["love"]      = palette.builtins
 }
 
+-- Cache com limpeza automática para manter consumo de RAM baixo
+local lineCache = {}
+local cacheSize = 0
+local MAX_CACHE = 3000
+
+function syntax.clearCache()
+    lineCache = {}
+    cacheSize = 0
+end
+
 function syntax.highlightSyntax(line)
     line = tostring(line or "")
     if line == "" then return { palette.normal, "" } end
+
+    if lineCache[line] then
+        return lineCache[line]
+    end
 
     local out = {}
     local len = #line
@@ -93,14 +108,13 @@ function syntax.highlightSyntax(line)
         local c = line:sub(i, i)
         local c2 = line:sub(i, i + 1)
 
-        -- 1. Comments
+        -- 1. Comentários
         if c2 == "--" then
             push(palette.comment, line:sub(i))
             break
-        end
 
-        -- 2. Strings ('...', "...", `...`)
-        if c == '"' or c == "'" or c == "`" then
+            -- 2. Strings ('...', "...", `...`)
+        elseif c == '"' or c == "'" or c == "`" then
             local quote = c
             local start = i
             i = i + 1
@@ -119,7 +133,7 @@ function syntax.highlightSyntax(line)
             end
             push(palette.str, line:sub(start, i - 1))
 
-        -- 3. Identifiers / Keywords
+            -- 3. Identificadores / Palavras-chave
         elseif c:match("[%a_]") then
             local start = i
             while i <= len and line:sub(i, i):match("[%w_]") do
@@ -128,7 +142,7 @@ function syntax.highlightSyntax(line)
             local word = line:sub(start, i - 1)
             push(keywords[word] or palette.normal, word)
 
-        -- 4. Numbers (Hex, float, int)
+            -- 4. Números
         elseif c:match("%d") then
             local start = i
             while i <= len and line:sub(i, i):match("[%w%.]") do
@@ -136,22 +150,35 @@ function syntax.highlightSyntax(line)
             end
             push(palette.number, line:sub(start, i - 1))
 
-        -- 5. Operators & Punctuation
+            -- 5. Pontuação e Operadores
         elseif c:match("[%p]") then
             push(palette.punct, c)
             i = i + 1
 
-        -- 6. Whitespace
-        else
+            -- 6. Espaços em branco
+        elseif c:match("%s") then
             local start = i
             while i <= len and line:sub(i, i):match("%s") do
                 i = i + 1
             end
             push(palette.normal, line:sub(start, i - 1))
+
+            -- 7. Fallback seguro: consome caracteres acentuados/UTF-8 sem travar o loop
+        else
+            push(palette.normal, c)
+            i = i + 1
         end
     end
+
+    if cacheSize >= MAX_CACHE then
+        lineCache = {}
+        cacheSize = 0
+    end
+    lineCache[line] = out
+    cacheSize = cacheSize + 1
 
     return out
 end
 
 return syntax
+
