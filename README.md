@@ -5,6 +5,16 @@
 ![License: MIT](https://img.shields.io/badge/License-MIT-20CC66?style=for-the-badge)
 ![Status](https://img.shields.io/badge/Status-Active%20Development-blue?style=for-the-badge)
 
+DEV-LOG: After I adjusted the searchbar, the app started freezing out of nowhere. I tried to search on each file and think what the hell happened, but no luck. So, although I hate AI, I asked to check the code and find any issues that might cause it to freeze. 
+It found 3 (apparently. I also don't trust AIs) places where we might have a problem. 
+So I adressed everything ( I Had stopped using it and went back to micro, but now I'm testing it again) and I'm uploading. 
+I also found out that the files made by makelove had tiny fonts and where impossible to read or to use. In other words, the releases are useless. 
+Im working in a bash script to make the package with icons, documentation and all the good stuff, but I'm not familiar with bash and no, I won't let the AI do it
+for me. 
+As of now, download everything with LOVE installed, go the folder and type love . .
+
+
+
 A lightweight, fast, and self-contained **Lua & LÖVE2D code editor** built from scratch *inside* LÖVE 11.5.
 
 **Old Fool's IDE** was born out of the desire to understand how code editors actually work under the hood—no Electron, no heavy frameworks, just pure Lua tables, custom rendering, and direct control over every keystroke and pixel.
