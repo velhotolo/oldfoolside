@@ -1,26 +1,27 @@
 -- =========================================================================
--- SEARCH.LUA — Smooth, Debounced Search Engine for LÖVE2D IDE
--- Eliminates main-thread UI stutter by debouncing input and scanning safely.
+-- SEARCH.LUA — Hardened, Debounced Search Engine for LÖVE2D IDE
+-- Eliminates UI stutter, prevents OOM/infinite loops, and handles UTF-8 safely.
 -- =========================================================================
 local utf8 = require("utf8")
+
+local MAX_MATCHES = 5000
 
 local Search = {
     visible       = false,
     active        = false,
+    ativo         = false, -- Legacy alias kept for main.lua compatibility
     query         = "",
     matches       = {},
+    byRow         = {}, -- O(1) row lookup table used by drawPane
     matchIdx      = 1,
     lineHeight    = 24,
 
-    -- Debounce settings to stop frame freeze on typing
+    -- Debounce settings to stop frame freeze while typing
     debounceDelay = 0.15, -- 150ms after the last keypress
     debounceTimer = 0,
     isDirty       = false,
     targetTab     = nil
 }
-
--- Backward compatibility aliases
-Search.ativo = Search.active
 
 -- -------------------------------------------------------------------------
 -- UTF-8 SAFETY UTILITIES
@@ -32,6 +33,11 @@ Search.ativo = Search.active
 -- @return string: Truncated text with ellipsis if shortened.
 local function truncateUTF8(str, maxChars)
     if not str then return "" end
+    local ok, valid = pcall(utf8.len, str)
+    if not ok or not valid then
+        return str:sub(1, maxChars)
+    end
+
     local count = 0
     for p, _ in utf8.codes(str) do
         count = count + 1
@@ -47,21 +53,24 @@ end
 -- @return string: Valid UTF-8 string.
 local function cleanUTF8(str)
     if not str then return "" end
-    if pcall(utf8.len, str) then return str end
+    local ok, len = pcall(utf8.len, str)
+    if ok and len then return str end
 
     local parts = {}
     local i = 1
-    local len = #str
-    while i <= len do
-        local nextPos = utf8.offset(str, 2, i)
-        if nextPos then
+    local totalBytes = #str
+    while i <= totalBytes do
+        local okOff, nextPos = pcall(utf8.offset, str, 2, i)
+        if okOff and nextPos and nextPos > i then
             local char = str:sub(i, nextPos - 1)
-            if pcall(utf8.len, char) then table.insert(parts, char) end
+            local okChar, charLen = pcall(utf8.len, char)
+            if okChar and charLen then
+                table.insert(parts, char)
+            end
             i = nextPos
         else
-            local rest = str:sub(i)
-            if pcall(utf8.len, rest) then table.insert(parts, rest) end
-            break
+            -- Skip invalid byte safely so the loop always advances
+            i = i + 1
         end
     end
     return table.concat(parts)
@@ -91,8 +100,8 @@ function Search.jumpToCurrentMatch(tab)
     local m = Search.matches[Search.matchIdx]
     if not m then return end
 
-    tab.cy = m.row
-    tab.cx = m.col + m.len
+    tab.cy       = m.row
+    tab.cx       = m.col + m.len
     tab.selStart = { x = m.col, y = m.row }
     tab.selEnd   = { x = m.col + m.len, y = m.row }
 
@@ -104,35 +113,61 @@ end
 -- @param tab table: Active tab to search through.
 function Search.executeSearch(tab)
     Search.matches = {}
+    Search.byRow = {}
     Search.matchIdx = 1
     Search.isDirty = false
 
-    if not tab or not tab.lines or Search.query == "" then return end
+    if not tab or type(tab.lines) ~= "table" or Search.query == "" then return end
 
     local qLower = Search.query:lower()
+    if #qLower == 0 then return end
+
     local curY = tab.cy or 1
     local curX = tab.cx or 1
     local bestIndex = 1
     local foundAhead = false
+    local matchCount = 0
 
-    -- Fast-search across lines
+    -- Bounded plain-text scan across lines
     for row, line in ipairs(tab.lines) do
         local lLower = tostring(line or ""):lower()
+        local lineLen = #lLower
         local s = 1
-        while true do
+
+        while s <= lineLen do
             local startPos, endPos = string.find(lLower, qLower, s, true)
             if not startPos then break end
 
-            local match = { row = row, col = startPos, len = (endPos - startPos + 1) }
-            table.insert(Search.matches, match)
+            matchCount = matchCount + 1
+            local match = {
+                idx = matchCount,
+                row = row,
+                col = startPos,
+                len = (endPos - startPos + 1)
+            }
+            Search.matches[matchCount] = match
 
-            -- Keep focus on the closest match ahead of current cursor
+            if not Search.byRow[row] then
+                Search.byRow[row] = {}
+            end
+            table.insert(Search.byRow[row], match)
+
+            -- Keep focus on the closest match ahead of the current cursor
             if not foundAhead and (row > curY or (row == curY and startPos >= curX)) then
-                bestIndex = #Search.matches
+                bestIndex = matchCount
                 foundAhead = true
             end
 
-            s = endPos + 1
+            -- Always guarantee forward progress
+            s = math.max(s + 1, endPos + 1)
+
+            if matchCount >= MAX_MATCHES then
+                break
+            end
+        end
+
+        if matchCount >= MAX_MATCHES then
+            break
         end
     end
 
@@ -154,7 +189,7 @@ end
 -- @param dt number: Delta time in seconds.
 function Search.update(dt)
     if Search.isDirty then
-        Search.debounceTimer = Search.debounceTimer - dt
+        Search.debounceTimer = Search.debounceTimer - (dt or 0)
         if Search.debounceTimer <= 0 then
             Search.executeSearch(Search.targetTab)
         end
@@ -168,9 +203,9 @@ end
 --- Opens the search dialog and prefills selection if one exists.
 -- @param tab table: The active editor tab.
 function Search.open(tab)
-    Search.visible = true
-    Search.active  = true
-    Search.ativo   = true
+    Search.visible   = true
+    Search.active    = true
+    Search.ativo     = true
     Search.targetTab = tab
 
     if tab and tab.hasSelection and tab:hasSelection() then
@@ -194,6 +229,7 @@ function Search.close()
     Search.ativo   = false
     Search.isDirty = false
     Search.matches = {}
+    Search.byRow   = {}
 end
 
 --- Selects the next match occurrence.
@@ -226,13 +262,14 @@ end
 -- @param tab table: The active editor tab.
 function Search.backspace(tab)
     if not Search.visible then return end
-    local offset = utf8.offset(Search.query, -1)
-    if offset then
+    local ok, offset = pcall(utf8.offset, Search.query, -1)
+    if ok and offset then
         Search.query = string.sub(Search.query, 1, offset - 1)
         Search.scheduleSearch(tab)
     else
         Search.query = ""
         Search.matches = {}
+        Search.byRow = {}
         Search.matchIdx = 1
         Search.isDirty = false
     end
@@ -252,7 +289,7 @@ function Search.mousepressed(mx, my, button, tab)
         return false
     end
 
-    -- Close [X] Button
+    -- Close [x] Button
     if mx >= boxX + boxW - 30 and mx <= boxX + boxW - 6 then
         Search.close()
         return true
@@ -311,7 +348,8 @@ function Search.draw(font)
     if Search.isDirty then
         countText = "..."
     elseif #Search.matches > 0 then
-        countText = string.format("%d/%d", Search.matchIdx, #Search.matches)
+        local capSuffix = (#Search.matches >= MAX_MATCHES) and "+" or ""
+        countText = string.format("%d/%d%s", Search.matchIdx, #Search.matches, capSuffix)
     elseif Search.query ~= "" then
         countText = "0/0"
     end
@@ -342,3 +380,4 @@ function Search.draw(font)
 end
 
 return Search
+

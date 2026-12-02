@@ -2,6 +2,7 @@
 -- TAB.LUA — Tab Buffer with Debounced Error Check & Native Safety
 -- =========================================================================
 local utf8 = require("utf8")
+local Formatter = require("formatter")
 local compileChunk = loadstring or load
 
 local tab = {}
@@ -10,7 +11,7 @@ tab.__index = tab
 local INDENT_STR = "    "
 local INDENT_SIZE = #INDENT_STR
 
--- Cache estático do binário Luau para nunca chamar command -v repetidamente
+-- Static cache for the Luau binary to avoid calling command -v repeatedly
 local luauBin = nil
 local luauChecked = false
 
@@ -54,24 +55,24 @@ function tab:new(name, lines, filepath)
     local detectedMode = (initialName:match("%.luau$") or (filepath and filepath:match("%.luau$"))) and "luau" or "lua"
 
     local instance = setmetatable({
-        name               = initialName,
-        filepath           = filepath,
-        lines              = initialLines,
-        cx                 = 1,
-        cy                 = 1,
-        selStart           = nil,
-        selEnd             = nil,
-        errorLine          = nil,
-        errorMsg           = nil,
-        errorCheckPending  = false,
-        errorTimer         = 0,
-        history            = {},
-        histIdx            = 0,
-        savedIdx           = 0,
-        scrollY            = 0,
-        renaming           = false,
-        renameBuffer       = "",
-        mode               = detectedMode
+        name              = initialName,
+        filepath          = filepath,
+        lines             = initialLines,
+        cx                = 1,
+        cy                = 1,
+        selStart          = nil,
+        selEnd            = nil,
+        errorLine         = nil,
+        errorMsg          = nil,
+        errorCheckPending = false,
+        errorTimer        = 0,
+        history           = {},
+        histIdx           = 0,
+        savedIdx          = 0,
+        scrollY           = 0,
+        renaming          = false,
+        renameBuffer      = "",
+        mode              = detectedMode
     }, self)
 
     instance:checkErrors()
@@ -88,7 +89,7 @@ end
 
 function tab:requestErrorCheck()
     self.errorCheckPending = true
-    self.errorTimer = 0.35 -- Dispara apenas 350ms após você parar de digitar
+    self.errorTimer = 0.35 -- Triggers 350ms after typing stops
 end
 
 function tab:update(dt)
@@ -360,8 +361,18 @@ function tab:unindent()
     self:saveHistory()
 end
 
-function tab:save(projectDir)
+function tab:save(projectDir, shouldFormat)
     local path = self.filepath or ((projectDir or ".") .. "/" .. self.name)
+    if shouldFormat and path and path:match("%.lua$") and type(self.lines) == "table" then
+        self.lines = Formatter.formatLines(self.lines)
+        -- Ensure the cursor stays within line bounds after stripping spaces
+        self.cy = math.max(1, math.min(self.cy or 1, #self.lines))
+        if self.lines[self.cy] and self.cx then
+            self.cx = math.min(self.cx, #self.lines[self.cy] + 1)
+        end
+        self:clearSelection()
+    end
+
     local file = io.open(path, "w")
     if file then
         file:write(table.concat(self.lines, "\n"))
@@ -470,3 +481,4 @@ function tab:selectAll()
 end
 
 return tab
+

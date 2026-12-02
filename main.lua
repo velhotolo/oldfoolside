@@ -106,7 +106,7 @@ local function autosaveAll()
     local saved = 0
     for _, tab in ipairs(tabs) do
         if tab and tab.isModified and tab:isModified() then
-            local ok = tab:save()
+            local ok = tab:save(nil, false)
             if ok then saved = saved + 1 end
         end
     end
@@ -311,7 +311,7 @@ function love.update(dt)
         search.update(dt)
     end
 
-    -- Processa o timer de debounced error checking de cada tab aberta
+    -- Process debounced error-checking timer for each open tab
     for _, tab in ipairs(tabs) do
         if tab and tab.update then
             tab:update(dt)
@@ -454,7 +454,7 @@ function love.keypressed(key)
             swallowText = true
             pendingCloseIdx = nil
             if targetTab and targetTab.save then
-                local ok, path = targetTab:save()
+                local ok, path = targetTab:save(nil, true)
                 if ok then
                     closeTab(idx, true)
                 elseif abyss and abyss.set then
@@ -547,9 +547,9 @@ function love.keypressed(key)
     if key == "f4" then
         local activeT = getActiveTab()
         if activeT and activeT.toggleMode then
-            local novoModo = activeT:toggleMode()
+            local newMode = activeT:toggleMode()
             if abyss and abyss.set then
-                abyss.set("Modo de Linguagem alterado para: " .. novoModo:upper())
+                abyss.set("Language mode switched to: " .. newMode:upper())
             end
         end
         return
@@ -618,7 +618,7 @@ function love.keypressed(key)
 
     if ctrl then
         if key == "s" then
-            local ok, path = tab:save()
+            local ok, path = tab:save(nil, true)
             if ok then
                 if abyss and abyss.set then abyss.set("Saved: " .. tab.name) end
             else
@@ -790,7 +790,7 @@ local function drawPane(tab, offsetX, paneW, isFocused)
     love.graphics.setColor(0.18, 0.20, 0.26)
     love.graphics.line(offsetX + 50, barH, offsetX + 50, h - 34)
 
-    -- CULLING: Varre APENAS as linhas dentro do campo de visão da janela
+    -- CULLING: Scan ONLY lines within the window viewport
     local scrollY = tab.scrollY or 0
     local startLine = math.max(1, math.floor(scrollY) + 1)
     local visibleCount = math.ceil((h - barH - 34) / lineH) + 2
@@ -824,7 +824,7 @@ local function drawPane(tab, offsetX, paneW, isFocused)
                 love.graphics.rectangle("fill", x1, y, math.max(6, x2 - x1), lineH)
             end
 
-            -- SEARCH HIGHLIGHTS (Lookup imediato O(1) apenas para a linha atual)
+            -- SEARCH HIGHLIGHTS (Immediate O(1) lookup for the current line only)
             if search and (search.visible or search.ativo) and search.byRow then
                 local rowMatches = search.byRow[i]
                 if rowMatches then
@@ -909,6 +909,8 @@ function love.draw()
     end)
 
     if not ok then
+        local logLine = os.date("%Y-%m-%d %H:%M:%S") .. " [RENDER ERROR]: " .. tostring(err) .. "\n"
+        pcall(love.filesystem.append, "ide_render_errors.log", logLine)
         love.graphics.setScissor()
         love.graphics.setColor(0.85, 0.15, 0.15, 0.95)
         love.graphics.rectangle("fill", 0, love.graphics.getHeight() - 28, love.graphics.getWidth(), 28)
@@ -959,4 +961,3 @@ function love.errorhandler(msg)
         love.graphics.present()
     end
 end
-

@@ -1,5 +1,5 @@
 -- =========================================================================
--- TABBAR.LUA — Top Tab Bar & Navigation Orchestrator
+-- TABBAR.LUA — Hardened Top Tab Bar & Navigation Orchestrator
 -- =========================================================================
 local tabbar = {
     height  = 34,
@@ -8,6 +8,19 @@ local tabbar = {
 }
 
 local CLOSE_BTN_W = 22
+local fallbackFont = nil -- Cached once to prevent per-frame font allocation leaks
+
+local function getSafeFont(font)
+    local f = (type(font) == "userdata" and font) or love.graphics.getFont()
+    if not f then
+        if not fallbackFont then
+            fallbackFont = love.graphics.newFont(12)
+        end
+        f = fallbackFont
+        love.graphics.setFont(f)
+    end
+    return f
+end
 
 local function getTabLabel(tab)
     if not tab then return "untitled" end
@@ -21,15 +34,11 @@ local function getTabWidth(font, tab)
         font, tab = tab, font
     end
 
-    local f = (type(font) == "userdata" and font) or love.graphics.getFont()
-    if not f then
-        f = love.graphics.newFont(12)
-        love.graphics.setFont(f)
-    end
-
+    local f = getSafeFont(font)
     local label = getTabLabel(tab)
     local padding = 14 + CLOSE_BTN_W + 14
-    return f:getWidth(label) + padding
+    local ok, textW = pcall(f.getWidth, f, label)
+    return ((ok and textW) or (#label * 8)) + padding
 end
 
 local function getTotalWidth(font, tabs)
@@ -53,7 +62,7 @@ local function getScrollMetrics(font, tabs)
 end
 
 function tabbar.ensureVisible(font, tabs, activeIdx)
-    if not tabs or #tabs == 0 then return end
+    if not tabs or type(tabs) ~= "table" or #tabs == 0 then return end
     activeIdx = math.max(1, math.min(activeIdx or 1, #tabs))
 
     local _, _, _, viewW, maxScroll = getScrollMetrics(font, tabs)
@@ -72,6 +81,7 @@ function tabbar.ensureVisible(font, tabs, activeIdx)
 end
 
 function tabbar.wheelmoved(dx, dy, font, tabs)
+    if not tabs or type(tabs) ~= "table" then return false end
     local _, my = love.mouse.getPosition()
     if my > tabbar.height then return false end
     local _, needScroll, _, _, maxScroll = getScrollMetrics(font, tabs)
@@ -82,6 +92,8 @@ function tabbar.wheelmoved(dx, dy, font, tabs)
 end
 
 function tabbar.draw(font, tabs, activeIdx)
+    if not tabs or type(tabs) ~= "table" then return end
+
     local h = tabbar.height
     local w, needScroll, viewX, viewW, maxScroll = getScrollMetrics(font, tabs)
 
@@ -149,7 +161,9 @@ function tabbar.draw(font, tabs, activeIdx)
 end
 
 function tabbar.getClickedIndex(mx, my, font, tabs)
-    if my > tabbar.height then return nil, false end
+    if not tabs or type(tabs) ~= "table" or my > tabbar.height then
+        return nil, false
+    end
 
     local _, needScroll, viewX, viewW, maxScroll = getScrollMetrics(font, tabs)
 
@@ -177,3 +191,4 @@ function tabbar.getClickedIndex(mx, my, font, tabs)
 end
 
 return tabbar
+
