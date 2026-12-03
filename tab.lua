@@ -1,5 +1,5 @@
 -- =========================================================================
--- TAB.LUA — Tab Buffer with Debounced Error Check & Native Safety
+-- TAB.LUA — Tab Buffer with Debounced Error Check (Lua / Luau / Kotlin)
 -- =========================================================================
 local utf8 = require("utf8")
 local Formatter = require("formatter")
@@ -34,7 +34,10 @@ local function cloneLines(lines)
     return copy
 end
 
-local function stripInlineComment(line)
+local function stripInlineComment(line, mode)
+    if mode == "kotlin" then
+        return line:gsub("//.*$", "")
+    end
     return line:gsub("%-%-.*$", "")
 end
 
@@ -47,12 +50,23 @@ local function fileExists(path)
     return false
 end
 
+local function detectMode(name, filepath)
+    local target = name or ""
+    local path = filepath or ""
+    if target:match("%.kts?$") or path:match("%.kts?$") then
+        return "kotlin"
+    elseif target:match("%.luau$") or path:match("%.luau$") then
+        return "luau"
+    end
+    return "lua"
+end
+
 function tab:new(name, lines, filepath)
     local initialLines = lines and cloneLines(lines) or { "" }
     if #initialLines == 0 then initialLines = { "" } end
 
     local initialName = name or "untitled.lua"
-    local detectedMode = (initialName:match("%.luau$") or (filepath and filepath:match("%.luau$"))) and "luau" or "lua"
+    local detectedMode = detectMode(initialName, filepath)
 
     local instance = setmetatable({
         name              = initialName,
@@ -82,7 +96,13 @@ function tab:new(name, lines, filepath)
 end
 
 function tab:toggleMode()
-    self.mode = (self.mode == "lua") and "luau" or "lua"
+    if self.mode == "lua" then
+        self.mode = "luau"
+    elseif self.mode == "luau" then
+        self.mode = "kotlin"
+    else
+        self.mode = "lua"
+    end
     self:checkErrors()
     return self.mode
 end
@@ -141,7 +161,13 @@ function tab:confirmRename(projectDir)
     end
 
     self.name = newName
-    self.mode = newName:match("%.luau$") and "luau" or self.mode
+    if newName:match("%.kts?$") then
+        self.mode = "kotlin"
+    elseif newName:match("%.luau$") then
+        self.mode = "luau"
+    elseif newName:match("%.lua$") then
+        self.mode = "lua"
+    end
     self:checkErrors()
     return true
 end
@@ -184,6 +210,10 @@ function tab:checkErrors()
             self.errorLine = nil
             self.errorMsg = nil
         end
+    elseif self.mode == "kotlin" then
+        -- Kotlin compilation happens asynchronously on F5 so typing never freezes
+        self.errorLine = nil
+        self.errorMsg = nil
     end
 end
 
@@ -296,15 +326,20 @@ function tab:newLine()
     local before      = string.sub(self.lines[self.cy], 1, self.cx - 1)
     local after       = string.sub(self.lines[self.cy], self.cx)
     local indent      = string.match(before, "^%s*") or ""
-    local cleanBefore = stripInlineComment(before)
+    local cleanBefore = stripInlineComment(before, self.mode)
 
-    local opensBlock  =
-        string.match(cleanBefore, "%f[%w_]then%s*$") or
-        string.match(cleanBefore, "%f[%w_]do%s*$") or
-        string.match(cleanBefore, "%f[%w_]else%s*$") or
-        string.match(cleanBefore, "%f[%w_]repeat%s*$") or
-        string.match(cleanBefore, "function%s*[%w_%.%:]*%s*%b()%s*$") or
-        string.match(cleanBefore, "{%s*$")
+    local opensBlock
+    if self.mode == "kotlin" then
+        opensBlock = string.match(cleanBefore, "{%s*$") or string.match(cleanBefore, "%(%s*$")
+    else
+        opensBlock =
+            string.match(cleanBefore, "%f[%w_]then%s*$") or
+            string.match(cleanBefore, "%f[%w_]do%s*$") or
+            string.match(cleanBefore, "%f[%w_]else%s*$") or
+            string.match(cleanBefore, "%f[%w_]repeat%s*$") or
+            string.match(cleanBefore, "function%s*[%w_%.%:]*%s*%b()%s*$") or
+            string.match(cleanBefore, "{%s*$")
+    end
 
     if opensBlock then indent = indent .. INDENT_STR end
 
@@ -481,4 +516,3 @@ function tab:selectAll()
 end
 
 return tab
-

@@ -1,5 +1,5 @@
 -- =========================================================================
--- MAIN.LUA — Crash-Proof LÖVE2D IDE Orchestrator
+-- MAIN.LUA — Crash-Proof LÖVE2D IDE Orchestrator (Lua / Luau / Kotlin)
 -- =========================================================================
 local tab_class         = require("tab")
 local syntax            = require("syntax")
@@ -305,6 +305,12 @@ end
 function love.update(dt)
     dt = dt or 0
     swallowText = false
+
+    -- Always drain background Kotlin runner output even while overlays are open
+    if runner and runner.update then
+        runner.update(tabs, Terminal, abyss)
+    end
+
     if (help and help.visible) or pendingCloseIdx then return end
 
     if search and search.update then
@@ -538,7 +544,7 @@ function love.keypressed(key)
         return
     elseif key == "f5" then
         if runner and runner.run then
-            local ok, msg = runner.run(tabs, ".")
+            local ok, msg = runner.run(tabs, ".", getActiveTab(), Terminal, abyss)
             if abyss and abyss.set then abyss.set(msg, not ok) end
         end
         return
@@ -850,11 +856,11 @@ local function drawPane(tab, offsetX, paneW, isFocused)
             end
             love.graphics.printf(tostring(i), offsetX + 4, y, 40, "right")
 
-            -- Syntax text
+            -- Syntax text (aware of tab.mode: lua, luau, kotlin)
             love.graphics.setColor(1, 1, 1)
             local coloredText = line
             if syntax and syntax.highlightSyntax then
-                local ok, res = pcall(syntax.highlightSyntax, line)
+                local ok, res = pcall(syntax.highlightSyntax, line, tab.mode)
                 if ok and res then coloredText = res end
             end
             love.graphics.print(coloredText, offsetX + 60, y)

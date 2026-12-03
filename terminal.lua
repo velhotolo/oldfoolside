@@ -26,6 +26,14 @@ local function addLine(text)
     end
 end
 
+Terminal.addLine = addLine
+
+-- Opens terminal overlay
+function Terminal.open()
+    Terminal.isOpen = true
+    Terminal.aberto = true
+end
+
 -- Toggles terminal overlay visibility
 function Terminal.toggle()
     Terminal.isOpen = not Terminal.isOpen

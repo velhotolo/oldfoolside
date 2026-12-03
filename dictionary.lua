@@ -24,12 +24,12 @@ local dictionary = {
     "os.clock", "os.date", "os.difftime", "os.execute", "os.exit", "os.getenv",
     "os.remove", "os.rename", "os.setlocale", "os.time", "os.tmpname",
 
-    -- LÖVE 11.5 Callbacks e Modules 
+    -- LÖVE 11.5 Callbacks e Modules
     "love.graphics.print", "love.graphics.rectangle", "love.graphics.setColor", "love.graphics.clear",
     "love.graphics.draw", "love.graphics.newImage", "love.graphics.newFont", "love.graphics.setScissor",
     "love.window.setTitle", "love.window.setMode", "love.keyboard.isDown", "love.timer.getTime",
 
-    -- Luau / Roblox Keywords e Ttypes
+    -- Luau / Roblox Keywords e Types
     "continue", "export", "typeof",
     "number", "string", "boolean", "any", "unknown", "never", "buffer",
 
@@ -41,11 +41,20 @@ local dictionary = {
     "Vector3.new", "Vector3.zero", "Vector3.one",
     "CFrame.new", "CFrame.Angles", "CFrame.lookAt",
     "Color3.new", "Color3.fromRGB", "Color3.fromHex",
-    "UDim2.new", "UDim2.fromScale", "UDim2.fromOffset"
+    "UDim2.new", "UDim2.fromScale", "UDim2.fromOffset",
+
+    -- Kotlin Keywords & Standard Library
+    "fun", "val", "var", "package", "import", "class", "interface", "object",
+    "data", "sealed", "enum", "companion", "override", "open", "private", "public",
+    "protected", "internal", "abstract", "lateinit", "const", "suspend", "inline",
+    "when", "null", "this", "super", "try", "catch", "finally", "throw",
+    "println", "readln", "readLine", "listOf", "mutableListOf", "mapOf", "mutableMapOf",
+    "setOf", "arrayOf", "Int", "Long", "Double", "Float", "Boolean", "String",
+    "Char", "Unit", "Any", "Nothing", "List", "MutableList", "Map", "MutableMap", "Array"
 }
 
 local macros = {
-    -- Macros
+    -- Lua Macros
     ["func"]         = { "local function name()", "    ", "end" },
     ["funcg"]        = { "function name()", "    ", "end" },
     ["funca"]        = { "function()", "    ", "end" },
@@ -73,8 +82,16 @@ local macros = {
         "end",
         "",
         "return Class"
-    }
+    },
+
+    -- Kotlin Macros
+    ["kt_main"]      = { "fun main() {", '    println("Hello from Old Fool\'s IDE!")', "}" },
+    ["kt_fun"]       = { "fun name() {", "    ", "}" },
+    ["kt_class"]     = { "class Name {", "    ", "}" },
+    ["kt_data"]      = { "data class Name(val id: Int, val name: String)" },
+    ["kt_when"]      = { "when (x) {", "    1 -> ", "    else -> ", "}" },
+    ["kt_for"]       = { "for (i in 1..10) {", "    ", "}" },
+    ["kt_if"]        = { "if (condition) {", "    ", "}" }
 }
 
 return { dictionary = dictionary, macros = macros }
-
