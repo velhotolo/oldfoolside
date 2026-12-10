@@ -1,6 +1,6 @@
 -- Bottom status bar ("The Abyss") that displays messages, syntax errors, and launch status
 local abyss = {
-    message = "Old Fool's IDE ready | Press F1 for shortcuts",
+    message = "Old Fool's IDE ready | Press F1 for shortcuts | F6: Roblox Rojo Project",
     isError = false
 }
 
@@ -10,14 +10,12 @@ local modeColors = {
     kotlin = { 0.68, 0.45, 1.00 }, -- Roxo (Kotlin)
 }
 
--- Updates the status bar message and sets whether it should be styled as an error
 function abyss.set(msg, isError)
     abyss.message = msg
     abyss.isError = isError or false
 end
 
--- Renders the bottom status bar, prioritizing the active tab's syntax error if one exists
-function abyss.draw(font, tab)
+function abyss.draw(font, tab, rojoActive, rojoPort)
     local w = love.graphics.getWidth()
     local h = love.graphics.getHeight()
     local barH = 34
@@ -31,7 +29,7 @@ function abyss.draw(font, tab)
     love.graphics.setColor(0.18, 0.20, 0.25)
     love.graphics.rectangle("fill", 0, y, w, 2)
 
-    -- Right-aligned hints: [MODE] + F1: Help
+    -- Right-aligned hints: [ROJO] + [MODE] + F1: Help
     local hint = "F1: Help"
     local hintW = font:getWidth(hint)
     local hintX = w - hintW - 15
@@ -53,12 +51,28 @@ function abyss.draw(font, tab)
     love.graphics.setColor(modeColor[1], modeColor[2], modeColor[3], 1.0)
     love.graphics.print(modeLabel, badgeX + padX, y + 7)
 
+    local leftBoundX = badgeX
+
+    -- Optional live Rojo Sync badge
+    if rojoActive then
+        local rLabel = "ROJO :" .. tostring(rojoPort or 34872)
+        local rW = font:getWidth(rLabel) + padX * 2
+        local rX = badgeX - rW - 10
+        love.graphics.setColor(0.18, 0.85, 0.45, 0.18)
+        love.graphics.rectangle("fill", rX, badgeY, rW, badgeH, 4, 4)
+        love.graphics.setColor(0.22, 0.90, 0.48, 0.85)
+        love.graphics.rectangle("line", rX, badgeY, rW, badgeH, 4, 4)
+        love.graphics.setColor(0.35, 0.96, 0.58, 1.0)
+        love.graphics.print(rLabel, rX + padX, y + 7)
+        leftBoundX = rX
+    end
+
     -- Help hint
     love.graphics.setColor(0.45, 0.48, 0.55)
     love.graphics.print(hint, hintX, y + 7)
 
-    -- Status or syntax error message (clipped so long errors never overlap the badges)
-    local maxMsgW = math.max(0, badgeX - 25)
+    -- Status or syntax error message (clipped so long errors never overlap badges)
+    local maxMsgW = math.max(0, leftBoundX - 25)
     love.graphics.setScissor(15, y, maxMsgW, barH)
     if tab and tab.errorMsg then
         love.graphics.setColor(0.95, 0.30, 0.30)
@@ -76,4 +90,3 @@ function abyss.draw(font, tab)
 end
 
 return abyss
-

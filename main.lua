@@ -111,7 +111,11 @@ local function autosaveAll()
         end
     end
     if saved > 0 and abyss and abyss.set then
-        abyss.set("Auto-saved " .. saved .. " file(s)")
+        if runner and runner.isRunningRojo then
+            abyss.set("Auto-synced " .. saved .. " file(s) to Roblox Studio (Rojo)")
+        else
+            abyss.set("Auto-saved " .. saved .. " file(s)")
+        end
     end
 end
 
@@ -335,6 +339,13 @@ function love.focus(focused)
     if not focused then autosaveAll() end
 end
 
+function love.quit()
+    autosaveAll()
+    if runner and runner.stopRojo then
+        runner.stopRojo()
+    end
+end
+
 function love.wheelmoved(x, y)
     if tabbar and tabbar.wheelmoved and tabbar.wheelmoved(x, y, codeFont, tabs) then
         return
@@ -543,8 +554,18 @@ function love.keypressed(key)
         if Terminal and Terminal.toggle then Terminal.toggle() end
         return
     elseif key == "f5" then
-        if runner and runner.run then
+        local shiftHeld = love.keyboard.isDown("lshift", "rshift")
+        if shiftHeld and runner and runner.stopRojo then
+            local ok, msg = runner.stopRojo(Terminal, abyss)
+            if abyss and abyss.set then abyss.set(msg, not ok) end
+        elseif runner and runner.run then
             local ok, msg = runner.run(tabs, ".", getActiveTab(), Terminal, abyss)
+            if abyss and abyss.set then abyss.set(msg, not ok) end
+        end
+        return
+    elseif key == "f6" then
+        if runner and runner.initOrPickRojoProject then
+            local ok, msg = runner.initOrPickRojoProject(openFile, Terminal, abyss)
             if abyss and abyss.set then abyss.set(msg, not ok) end
         end
         return
@@ -626,12 +647,18 @@ function love.keypressed(key)
         if key == "s" then
             local ok, path = tab:save(nil, true)
             if ok then
-                if abyss and abyss.set then abyss.set("Saved: " .. tab.name) end
+                if abyss and abyss.set then
+                    if runner and runner.isRunningRojo then
+                        abyss.set("Saved & synced to Roblox Studio: " .. tab.name)
+                    else
+                        abyss.set("Saved: " .. tab.name)
+                    end
+                end
             else
                 if abyss and abyss.set then abyss.set("Failed to save: " .. tostring(path), true) end
             end
         elseif key == "o" then
-            local handle = io.popen('zenity --file-selection --title="Open file" 2>/dev/null')
+            local handle = io.popen('if command -v zenity >/dev/null 2>&1; then zenity --file-selection --title="Open file" 2>/dev/null; elif command -v kdialog >/dev/null 2>&1; then kdialog --getopenfilename "$HOME" 2>/dev/null; fi')
             if handle then
                 local filepath = handle:read("*l")
                 handle:close()
@@ -909,7 +936,7 @@ function love.draw()
         if search and search.draw then search.draw(codeFont) end
         if autocomplete and autocomplete.draw then autocomplete.draw(codeFont, activeTab, acX) end
         if tabbar and tabbar.draw then tabbar.draw(codeFont, tabs, currentIdx) end
-        if abyss and abyss.draw then abyss.draw(codeFont, activeTab) end
+        if abyss and abyss.draw then abyss.draw(codeFont, activeTab, runner and runner.isRunningRojo, runner and runner.rojoPort) end
         if help and help.draw then help.draw(codeFont) end
         if Terminal and Terminal.draw then Terminal.draw() end
     end)

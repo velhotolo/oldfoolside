@@ -15,7 +15,10 @@ local leftSections = {
             { "Ctrl + Left/Right", "Switch tabs" },
             { "F2",                "Toggle split-screen" },
             { "F3",                "Toggle terminal" },
-            { "F5",                "Run project" },
+            { "F4",                "Switch mode (Lua/Luau/Kt)" },
+            { "F5",                "Run / Rojo Sync (Roblox)" },
+            { "Shift + F5",        "Stop Rojo live-sync" },
+            { "F6",                "Open/Init Roblox Rojo folder" },
         }
     },
     {
