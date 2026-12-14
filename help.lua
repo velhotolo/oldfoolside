@@ -19,6 +19,7 @@ local leftSections = {
             { "F5",                "Run / Rojo Sync (Roblox)" },
             { "Shift + F5",        "Stop Rojo live-sync" },
             { "F6",                "Open/Init Roblox Rojo folder" },
+            { "F7",                "Run .lua directly in Terminal" },
         }
     },
     {
@@ -87,7 +88,7 @@ local function drawColumn(sections, x, y, keyColW, lineH, sectionGap)
             cy = cy + sectionGap
         end
 
-        love.graphics.setColor(0.20, 0.80, 0.40)
+        love.graphics.setColor(0.92, 0.68, 0.18)
         love.graphics.print(sec.title, x, cy)
         cy = cy + lineH + 6
 
@@ -128,14 +129,14 @@ function help.draw(codeFont)
     love.graphics.setColor(0, 0, 0, 0.65)
     love.graphics.rectangle("fill", 0, 0, w, h)
 
-    love.graphics.setColor(0.08, 0.09, 0.12, 0.97)
-    love.graphics.rectangle("fill", boxX, boxY, boxW, boxH, 8, 8)
+    love.graphics.setColor(0.24, 0.25, 0.28, 0.98)
+    love.graphics.rectangle("fill", boxX, boxY, boxW, boxH)
 
-    love.graphics.setColor(0.25, 0.28, 0.34)
+    love.graphics.setColor(0.92, 0.68, 0.18)
     love.graphics.setLineWidth(1)
-    love.graphics.rectangle("line", boxX, boxY, boxW, boxH, 8, 8)
+    love.graphics.rectangle("line", boxX, boxY, boxW, boxH)
 
-    love.graphics.setColor(0.20, 0.80, 0.40)
+    love.graphics.setColor(0.92, 0.68, 0.18)
     love.graphics.rectangle("fill", boxX, boxY, boxW, 3)
 
     love.graphics.setColor(0.95, 0.95, 0.97)

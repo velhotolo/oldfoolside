@@ -109,17 +109,23 @@ function Terminal.draw()
     local tw, th = math.min(740, w - 40), 270
     local tx, ty = math.floor((w - tw) / 2), h - th - 24
 
-    -- Background and perimeter frame
-    love.graphics.setColor(0.06, 0.07, 0.10, 0.97)
-    love.graphics.rectangle("fill", tx, ty, tw, th, 8, 8)
-    love.graphics.setColor(0.20, 0.80, 0.45, 0.9)
-    love.graphics.setLineWidth(1.5)
-    love.graphics.rectangle("line", tx, ty, tw, th, 8, 8)
-    love.graphics.setLineWidth(1)
+    -- LightWave 3D Beveled Terminal Panel
+    love.graphics.setColor(0.24, 0.25, 0.28, 0.98)
+    love.graphics.rectangle("fill", tx, ty, tw, th)
+    love.graphics.setColor(0.13, 0.14, 0.16, 0.98)
+    love.graphics.rectangle("fill", tx + 6, ty + 28, tw - 12, th - 34)
+    love.graphics.setColor(0.48, 0.50, 0.55)
+    love.graphics.line(tx, ty, tx + tw, ty)
+    love.graphics.line(tx, ty, tx, ty + th)
+    love.graphics.setColor(0.10, 0.11, 0.13)
+    love.graphics.line(tx, ty + th, tx + tw, ty + th)
+    love.graphics.line(tx + tw, ty, tx + tw, ty + th)
+    love.graphics.setColor(0.92, 0.68, 0.18)
+    love.graphics.rectangle("line", tx, ty, tw, th)
 
     -- Header bar
-    love.graphics.setColor(0.20, 0.80, 0.45)
-    love.graphics.print("TERMINAL [F3 to hide | 'clear' to wipe history]", tx + 14, ty + 10)
+    love.graphics.setColor(0.92, 0.68, 0.18)
+    love.graphics.print("TERMINAL [F3: Hide | F7: Run .lua | 'clear': Wipe]", tx + 12, ty + 7)
 
     -- Command output stream
     love.graphics.setColor(0.82, 0.88, 0.85)

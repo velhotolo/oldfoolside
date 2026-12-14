@@ -22,12 +22,13 @@ function abyss.draw(font, tab, rojoActive, rojoPort)
     local y = h - barH
     font = font or love.graphics.getFont()
 
-    -- Background and top border
-    love.graphics.setColor(0.05, 0.05, 0.07)
+    -- LightWave 3D Steel Status Bar
+    love.graphics.setColor(0.21, 0.22, 0.25)
     love.graphics.rectangle("fill", 0, y, w, barH)
-
-    love.graphics.setColor(0.18, 0.20, 0.25)
-    love.graphics.rectangle("fill", 0, y, w, 2)
+    love.graphics.setColor(0.46, 0.48, 0.53)
+    love.graphics.rectangle("fill", 0, y, w, 1)
+    love.graphics.setColor(0.10, 0.11, 0.13)
+    love.graphics.rectangle("fill", 0, y + 1, w, 1)
 
     -- Right-aligned hints: [ROJO] + [MODE] + F1: Help
     local hint = "F1: Help"
@@ -81,7 +82,7 @@ function abyss.draw(font, tab, rojoActive, rojoPort)
         if abyss.isError then
             love.graphics.setColor(0.95, 0.30, 0.30)
         else
-            love.graphics.setColor(0.45, 0.85, 0.50)
+            love.graphics.setColor(0.94, 0.72, 0.22)
         end
         love.graphics.print(abyss.message, 15, y + 7)
     end
