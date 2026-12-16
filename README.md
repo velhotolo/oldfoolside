@@ -51,3 +51,9 @@ I'm currently coding all my projects in it, and so far, so good. I just need to 
 git clone [https://github.com/YOUR_USERNAME/old-fools-ide.git](https://github.com/YOUR_USERNAME/old-fools-ide.git)
 cd old-fools-ide
 love .
+```
+
+<img width="3832" height="2100" alt="image" src="https://github.com/user-attachments/assets/2514925d-5d56-4102-acd8-028e6f4ade7d" />
+
+<img width="3832" height="2100" alt="image" src="https://github.com/user-attachments/assets/952ed827-d70d-400c-acad-9265ca599dc2" />
+
