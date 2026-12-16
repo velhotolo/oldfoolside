@@ -245,22 +245,32 @@ function runner.run(tabs, projectDir, activeTab, Terminal, abyss)
             return false, "Kotlin build/run already in progress..."
         end
 
+        local okActive, activePath = activeTab:save(projectDir, false)
+        if not okActive then
+            return false, "Failed to save: " .. tostring(activePath)
+        end
+        activeTab.errorLine = nil
+        activeTab.errorMsg = nil
+
+        local targetFile = activePath or activeTab.filepath or (projectDir .. "/" .. activeTab.name)
+        local ktDir = targetFile:match("^(.*)[/\\][^/\\]+$") or projectDir
+
         local kotlinFiles = {}
         for _, tab in ipairs(tabs) do
             if isKotlinTab(tab) then
-                local ok, path = tab:save(projectDir, false)
+                local ok, path = tab:save(ktDir, false)
                 if not ok then
                     return false, "Failed to save: " .. tostring(path)
                 end
                 tab.errorLine = nil
                 tab.errorMsg = nil
-                if path and path:match("%.kt$") then
+                local tabDir = path and (path:match("^(.*)[/\\][^/\\]+$") or ktDir) or ktDir
+                if path and path:match("%.kt$") and tabDir == ktDir then
                     table.insert(kotlinFiles, path)
                 end
             end
         end
 
-        local targetFile = activeTab.filepath or (projectDir .. "/" .. activeTab.name)
         kotlinChannel:clear()
 
         if Terminal and Terminal.open then
@@ -270,7 +280,7 @@ function runner.run(tabs, projectDir, activeTab, Terminal, abyss)
 
         runner.kotlinThread = love.thread.newThread("kotlin_worker.lua")
         runner.kotlinThread:start({
-            projectDir = projectDir,
+            projectDir = ktDir,
             targetFile = targetFile,
             kotlinFiles = kotlinFiles
         })
@@ -312,7 +322,7 @@ function runner.run(tabs, projectDir, activeTab, Terminal, abyss)
         return runner.startRojo(rojoRoot, Terminal, abyss)
     end
 
-    -- 3. DEFAULT LÖVE2D FLOW (Lua)
+    -- 3. LUA FLOW (Auto-detect standalone .lua script vs LÖVE2D project)
     for _, tab in ipairs(tabs) do
         if not isKotlinTab(tab) and not isLuauTab(tab) then
             tab:checkErrors()
@@ -322,15 +332,59 @@ function runner.run(tabs, projectDir, activeTab, Terminal, abyss)
         end
     end
 
+    local savedTarget = nil
     for _, tab in ipairs(tabs) do
         local ok, path = tab:save(projectDir)
         if not ok then
-            return false, "Failed to save: " .. path
+            return false, "Failed to save: " .. tostring(path)
         end
+        if tab == activeTab then savedTarget = path end
     end
 
-    os.execute("love " .. projectDir .. " &")
-    return true, "Running project (" .. projectDir .. ")..."
+    local targetFile = savedTarget or (activeTab and activeTab.filepath) or (projectDir .. "/" .. (activeTab and activeTab.name or "main.lua"))
+    local targetDir = targetFile:match("^(.*)[/\\][^/\\]+$") or projectDir
+    local codeText = (activeTab and activeTab.lines) and table.concat(activeTab.lines, "\n") or ""
+    local isLoveProject = fileExists(targetDir .. "/conf.lua") or (codeText:match("love%.[a-zA-Z_]+") ~= nil)
+
+    if not isLoveProject then
+        return runner.runLuaInTerminal(activeTab, projectDir, Terminal, abyss)
+    end
+
+    os.execute("love " .. sq(targetDir) .. " &")
+    return true, "Running LÖVE2D project (" .. targetDir .. ")..."
+end
+
+-- Executes the active .lua file directly inside the integrated Terminal [F7]
+function runner.runLuaInTerminal(activeTab, projectDir, Terminal, abyss)
+    if not activeTab then return false, "No active tab." end
+    if isKotlinTab(activeTab) or isLuauTab(activeTab) then
+        return false, "Active tab is not a Lua (.lua) file."
+    end
+
+    activeTab:checkErrors()
+    if activeTab.errorMsg then
+        return false, "Syntax error in " .. activeTab.name
+    end
+
+    local ok, path = activeTab:save(projectDir or ".", false)
+    if not ok then
+        return false, "Failed to save: " .. tostring(path)
+    end
+
+    local luaBin = "lua"
+    local h = io.popen("command -v lua 2>/dev/null || command -v luajit 2>/dev/null || command -v lua5.4 2>/dev/null || command -v lua5.1 2>/dev/null")
+    if h then
+        local found = (h:read("*l") or ""):match("^%s*(.-)%s*$")
+        h:close()
+        if found ~= "" then luaBin = found end
+    end
+
+    if Terminal and Terminal.open then
+        Terminal.open()
+        Terminal.addLine("=== LUA RUN: " .. (activeTab.name or path) .. " ===")
+        Terminal.execute(string.format('"%s" "%s"', luaBin, path))
+    end
+    return true, "Executed " .. (activeTab.name or "script.lua") .. " in Terminal [F3]"
 end
 
 -- Drains background Kotlin and Rojo worker messages without blocking the IDE UI
@@ -346,6 +400,9 @@ function runner.update(tabs, Terminal, abyss)
                 if Terminal and Terminal.addLine then Terminal.addLine(msg.text) end
             elseif msg.type == "compile_error" then
                 local file, lineNum, errText = msg.text:match("([^\r\n:]+%.kts?):(%d+):%d+:%s*error:%s*([^\r\n]+)")
+                if not file then
+                    file, lineNum, errText = msg.text:match("e:%s*file://[^\r\n]*[/\\]([^/\\\r\n:]+%.kts?):(%d+):%d+%s*([^\r\n]+)")
+                end
                 if file and lineNum then
                     local baseName = file:match("([^/\\]+)$") or file
                     for _, tab in ipairs(tabs) do

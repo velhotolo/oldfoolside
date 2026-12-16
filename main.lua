@@ -1,5 +1,5 @@
 -- =========================================================================
--- MAIN.LUA — Crash-Proof LÖVE2D IDE Orchestrator (Lua / Luau / Kotlin)
+-- MAIN.LUA
 -- =========================================================================
 local tab_class         = require("tab")
 local syntax            = require("syntax")
@@ -569,6 +569,12 @@ function love.keypressed(key)
             if abyss and abyss.set then abyss.set(msg, not ok) end
         end
         return
+    elseif key == "f7" then
+        if runner and runner.runLuaInTerminal then
+            local ok, msg = runner.runLuaInTerminal(getActiveTab(), ".", Terminal, abyss)
+            if abyss and abyss.set then abyss.set(msg, not ok) end
+        end
+        return
     end
 
     if key == "f4" then
@@ -793,7 +799,7 @@ function love.keypressed(key)
 end
 
 -- -------------------------------------------------------------------------
--- DEFENSIVE PANE RENDERING (THEMED & HIGH-CONTRAST)
+-- PANE RENDERING
 -- -------------------------------------------------------------------------
 
 local function drawPane(tab, offsetX, paneW, isFocused)
@@ -917,7 +923,7 @@ function love.draw()
         local activeTab = getActiveTab()
         local barH = (tabbar and tabbar.height) or 32
 
-        love.graphics.clear(0.09, 0.10, 0.13)
+        love.graphics.clear(0.16, 0.17, 0.19)
 
         if splitScreen then
             local halfW = math.floor(w / 2)
@@ -979,7 +985,7 @@ function love.errorhandler(msg)
         local h = love.graphics.getHeight()
 
         love.graphics.setScissor()
-        love.graphics.clear(0.10, 0.11, 0.14)
+        love.graphics.clear(0.16, 0.17, 0.19)
 
         love.graphics.setColor(0.95, 0.35, 0.35)
         love.graphics.printf("CRITICAL ERROR RECOVERY", 30, 30, w - 60, "left")
@@ -989,7 +995,7 @@ function love.errorhandler(msg)
 
         love.graphics.setColor(0.35, 0.85, 0.45)
         love.graphics.printf("[R] Reload IDE     [ESC] Quit (Traceback copied to clipboard)", 30, h - 45, w - 60,
-            "center")
+        "center")
 
         love.graphics.present()
     end

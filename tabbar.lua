@@ -1,5 +1,5 @@
 -- =========================================================================
--- TABBAR.LUA — Hardened Top Tab Bar & Navigation Orchestrator
+-- TABBAR.LUA
 -- =========================================================================
 local tabbar = {
     height  = 34,
@@ -97,10 +97,12 @@ function tabbar.draw(font, tabs, activeIdx)
     local h = tabbar.height
     local w, needScroll, viewX, viewW, maxScroll = getScrollMetrics(font, tabs)
 
-    -- Base bar background
-    love.graphics.setColor(0.06, 0.07, 0.09)
+    -- LightWave 3D Steel Tab Bar
+    love.graphics.setColor(0.21, 0.22, 0.25)
     love.graphics.rectangle("fill", 0, 0, w, h)
-    love.graphics.setColor(0.16, 0.18, 0.23)
+    love.graphics.setColor(0.46, 0.48, 0.53)
+    love.graphics.rectangle("fill", 0, 0, w, 1)
+    love.graphics.setColor(0.10, 0.11, 0.13)
     love.graphics.rectangle("fill", 0, h - 2, w, 2)
 
     love.graphics.setScissor(viewX, 0, viewW, h)
@@ -112,24 +114,28 @@ function tabbar.draw(font, tabs, activeIdx)
         local isActive = (i == activeIdx)
 
         if isActive then
-            love.graphics.setColor(0.12, 0.14, 0.18)
-            love.graphics.rectangle("fill", x, 0, tabW, h)
-            love.graphics.setColor(0.20, 0.80, 0.40)
+            love.graphics.setColor(0.32, 0.34, 0.38)
+            love.graphics.rectangle("fill", x, 1, tabW, h - 1)
+            love.graphics.setColor(0.92, 0.68, 0.18)
             love.graphics.rectangle("fill", x, 0, tabW, 3)
+            love.graphics.setColor(0.48, 0.50, 0.55)
+            love.graphics.rectangle("fill", x, 3, 1, h - 3)
         else
-            love.graphics.setColor(0.08, 0.09, 0.11)
-            love.graphics.rectangle("fill", x, 0, tabW, h - 2)
+            love.graphics.setColor(0.24, 0.25, 0.28)
+            love.graphics.rectangle("fill", x, 2, tabW, h - 4)
+            love.graphics.setColor(0.40, 0.42, 0.46)
+            love.graphics.rectangle("fill", x, 2, tabW, 1)
         end
 
-        love.graphics.setColor(0.16, 0.18, 0.23)
+        love.graphics.setColor(0.10, 0.11, 0.13)
         love.graphics.rectangle("fill", x + tabW - 1, 0, 1, h)
 
         if tab.errorMsg then
             love.graphics.setColor(0.95, 0.35, 0.35)
         elseif isActive then
-            love.graphics.setColor(0.95, 0.95, 0.98)
+            love.graphics.setColor(0.96, 0.96, 0.98)
         else
-            love.graphics.setColor(0.55, 0.58, 0.65)
+            love.graphics.setColor(0.68, 0.71, 0.76)
         end
         love.graphics.print(label, x + 14, 7)
 

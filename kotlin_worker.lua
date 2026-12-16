@@ -9,6 +9,7 @@ local function send(kind, text)
 end
 
 local function fileExists(path)
+    if not path or path == "" then return false end
     local f = io.open(path, "r")
     if f then
         f:close()
@@ -18,6 +19,31 @@ local function fileExists(path)
 end
 
 local isWindows = package.config:sub(1, 1) == "\\"
+
+local function findBin(name, extraCandidates)
+    local cmd = isWindows and ("where " .. name .. " 2>nul") or ("command -v " .. name .. " 2>/dev/null")
+    local h = io.popen(cmd)
+    if h then
+        local p = (h:read("*l") or ""):match("^%s*(.-)%s*$")
+        h:close()
+        if p ~= "" and fileExists(p) then return p end
+    end
+    if not isWindows then
+        local home = os.getenv("HOME") or ""
+        local defaults = {
+            "/usr/bin/" .. name,
+            "/usr/local/bin/" .. name,
+            home .. "/.local/bin/" .. name,
+        }
+        for _, c in ipairs(extraCandidates or {}) do
+            table.insert(defaults, c)
+        end
+        for _, c in ipairs(defaults) do
+            if fileExists(c) then return c end
+        end
+    end
+    return name
+end
 
 local function runCmd(cmd)
     local wrapped
@@ -40,6 +66,17 @@ local function runCmd(cmd)
     local ok = (tonumber(exitCode) == 0)
     return ok, cleanOut
 end
+
+local home = os.getenv("HOME") or ""
+local kotlincBin = findBin("kotlinc", {
+    home .. "/.sdkman/candidates/kotlin/current/bin/kotlinc",
+    "/opt/kotlin/bin/kotlinc",
+    "/snap/bin/kotlinc",
+})
+local javaBin = findBin("java", {
+    home .. "/.sdkman/candidates/java/current/bin/java",
+    "/usr/lib/jvm/default/bin/java",
+})
 
 local projectDir = (job and job.projectDir) or "."
 local targetFile = job and job.targetFile
@@ -73,7 +110,7 @@ if targetFile and targetFile:match("%.kts$") then
     send("status", "Running Kotlin script: " .. targetFile .. " ...")
     send("log", "=== KOTLIN SCRIPT: " .. targetFile .. " ===")
 
-    local ok, out = runCmd(string.format('kotlinc -script "%s"', targetFile))
+    local ok, out = runCmd(string.format('"%s" -script "%s"', kotlincBin, targetFile))
     if out ~= "" then
         send("log", out)
     else
@@ -105,29 +142,32 @@ if #sources == 0 then
     return
 end
 
-local jarPath = projectDir .. "/.oldfool_build.jar"
+local jarPath = isWindows and (projectDir .. "\\.oldfool_build.jar") or ("/tmp/oldfool_kotlin_build_" .. tostring(os.time()) .. ".jar")
 local srcArgs = table.concat(sources, " ")
 
 send("status", "Compiling Kotlin...")
 send("log", "=== COMPILING KOTLIN ===")
 
-local compileCmd = string.format('kotlinc %s -include-runtime -d "%s"', srcArgs, jarPath)
+local compileCmd = string.format('"%s" %s -include-runtime -d "%s"', kotlincBin, srcArgs, jarPath)
 local okComp, compOut = runCmd(compileCmd)
 
 if compOut ~= "" then
     send("log", compOut)
 end
 
-if not okComp or compOut:match("error:") then
+if not okComp or compOut:match(":%d+:%d+:%s*error:") or compOut:match("^e:%s*file://") then
     send("compile_error", compOut)
     send("done", "Kotlin compilation failed.")
+    pcall(os.remove, jarPath)
     return
 end
 
 send("status", "Running Kotlin app...")
 send("log", "=== RUNNING APP ===")
 
-local okRun, runOut = runCmd(string.format('java -jar "%s"', jarPath))
+local okRun, runOut = runCmd(string.format('"%s" -jar "%s"', javaBin, jarPath))
+pcall(os.remove, jarPath)
+
 if runOut ~= "" then
     send("log", runOut)
 else

@@ -1,9 +1,7 @@
--- formatter.lua: auto-indentação hierárquica idempotente para Lua (estilo micro on-save)
 local Formatter = {}
 
-local INDENT_UNIT = "    " -- 4 espaços por nível
+local INDENT_UNIT = "    "
 
--- Remove strings e comentários de linha única para não confundir a contagem de blocos
 local function stripStringsAndComments(line)
     local out = {}
     local i, len = 1, #line
@@ -12,7 +10,7 @@ local function stripStringsAndComments(line)
         local two = line:sub(i, i + 1)
 
         if two == "--" then
-            break -- resto da linha é comentário
+            break -- rest of the line is a comment
         elseif ch == '"' or ch == "'" then
             local delim = ch
             i = i + 1
@@ -35,11 +33,11 @@ local function stripStringsAndComments(line)
     return table.concat(out)
 end
 
--- Conta aberturas e fechamentos de bloco na linha já limpa
+-- Counts block openings and closings in the already cleaned line
 local function countDelta(clean)
     local opens, closes = 0, 0
 
-    -- Palavras-chave que abrem bloco
+    -- Keywords that open a block
     for word in clean:gmatch("[%a_][%w_]*") do
         if word == "function" or word == "then" or word == "do" or word == "repeat" then
             opens = opens + 1
@@ -48,14 +46,14 @@ local function countDelta(clean)
         end
     end
 
-    -- Chaves de tabelas { e }
+    -- Table braces { and }
     for _ in clean:gmatch("{") do opens = opens + 1 end
     for _ in clean:gmatch("}") do closes = closes + 1 end
 
     return opens, closes
 end
 
--- Recebe uma lista de linhas (tabela) e devolve uma nova lista indentada
+-- Receives a list of lines (table) and returns a new indented list
 function Formatter.formatLines(lines)
     if type(lines) ~= "table" then return {} end
 
@@ -66,7 +64,7 @@ function Formatter.formatLines(lines)
     for _, rawLine in ipairs(lines) do
         local line = tostring(rawLine or ""):gsub("\r", "")
 
-        -- Preserva blocos multilinhas [[ ... ]] sem alterar a indentação interna
+        -- Preserves multiline blocks [[ ... ]] without changing internal indentation
         if inLongBlock then
             table.insert(result, line)
             if line:find("%]%]") then
@@ -80,28 +78,28 @@ function Formatter.formatLines(lines)
             else
                 local clean = stripStringsAndComments(trimmed)
 
-                -- Verifica se a linha começa fechando um bloco (end, until, else, elseif, })
+                -- Checks if the line starts by closing a block (end, until, else, elseif, })
                 local startsWithCloser =
-                    clean:match("^end%f[^%w_]") or
-                    clean:match("^until%f[^%w_]") or
-                    clean:match("^else%f[^%w_]") or
-                    clean:match("^elseif%f[^%w_]") or
-                    clean:match("^}")
+                clean:match("^end%f[^%w_]") or
+                clean:match("^until%f[^%w_]") or
+                clean:match("^else%f[^%w_]") or
+                clean:match("^elseif%f[^%w_]") or
+                clean:match("^}")
 
                 if startsWithCloser then
                     level = math.max(0, level - 1)
                 end
 
-                -- Aplica a indentação calculada para a linha atual
+                -- Applies the calculated indentation for the current line
                 table.insert(result, string.rep(INDENT_UNIT, level) .. trimmed)
 
-                -- Calcula o nível para a próxima linha
+                -- Calculates the level for the next line
                 local opens, closes = countDelta(clean)
 
-                -- Se a linha começou com else/elseif/end/until/}, esse fechamento já foi descontado acima
+                -- If the line started with else/elseif/end/until/}, that closing was already subtracted above
                 if startsWithCloser then
                     if clean:match("^else%f[^%w_]") or clean:match("^elseif%f[^%w_]") then
-                        -- else/elseif reabre o bloco imediatamente (elseif já tem "then" contado em opens)
+                        -- else/elseif reopens the block immediately (elseif already has "then" counted in opens)
                         if clean:match("^else%f[^%w_]") then
                             opens = opens + 1
                         end
@@ -112,7 +110,7 @@ function Formatter.formatLines(lines)
 
                 level = math.max(0, level + opens - closes)
 
-                -- Detecta início de string/comentário longo [[ sem fechar na mesma linha
+                -- Detects the start of a long string/comment [[ without closing on the same line
                 if trimmed:find("%[%[") and not trimmed:find("%]%]") then
                     inLongBlock = true
                 end
@@ -123,7 +121,6 @@ function Formatter.formatLines(lines)
     return result
 end
 
--- Atalho caso sua IDE guarde o texto como string única em vez de tabela de linhas
 function Formatter.formatText(text)
     local lines = {}
     for line in (tostring(text or "") .. "\n"):gmatch("(.-)\n") do

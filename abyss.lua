@@ -5,9 +5,9 @@ local abyss = {
 }
 
 local modeColors = {
-    lua    = { 0.40, 0.75, 1.00 }, -- Azul (Lua)
-    luau   = { 0.25, 0.85, 0.75 }, -- Ciano (Luau / Roblox)
-    kotlin = { 0.68, 0.45, 1.00 }, -- Roxo (Kotlin)
+    lua    = { 0.40, 0.75, 1.00 },
+    luau   = { 0.25, 0.85, 0.75 },
+    kotlin = { 0.68, 0.45, 1.00 },
 }
 
 function abyss.set(msg, isError)
@@ -22,7 +22,7 @@ function abyss.draw(font, tab, rojoActive, rojoPort)
     local y = h - barH
     font = font or love.graphics.getFont()
 
-    -- LightWave 3D Steel Status Bar
+    -- Steel Status Bar
     love.graphics.setColor(0.21, 0.22, 0.25)
     love.graphics.rectangle("fill", 0, y, w, barH)
     love.graphics.setColor(0.46, 0.48, 0.53)

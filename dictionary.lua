@@ -1,4 +1,3 @@
--- dictionary.lua
 local dictionary = {
     -- Standard Lua
     "and", "break", "do", "else", "elseif", "end", "false", "for", "goto", "if", "in",

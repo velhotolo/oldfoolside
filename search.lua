@@ -1,6 +1,5 @@
 -- =========================================================================
--- SEARCH.LUA — Hardened, Debounced Search Engine for LÖVE2D IDE
--- Eliminates UI stutter, prevents OOM/infinite loops, and handles UTF-8 safely.
+-- SEARCH.LUA
 -- =========================================================================
 local utf8 = require("utf8")
 
@@ -28,9 +27,6 @@ local Search = {
 -- -------------------------------------------------------------------------
 
 --- Safely truncates a UTF-8 string to a maximum character count.
--- @param str string: Input text.
--- @param maxChars number: Maximum allowed Unicode characters.
--- @return string: Truncated text with ellipsis if shortened.
 local function truncateUTF8(str, maxChars)
     if not str then return "" end
     local ok, valid = pcall(utf8.len, str)
@@ -49,8 +45,6 @@ local function truncateUTF8(str, maxChars)
 end
 
 --- Sanitizes invalid UTF-8 sequences to prevent LÖVE print crashes.
--- @param str string: Input string.
--- @return string: Valid UTF-8 string.
 local function cleanUTF8(str)
     if not str then return "" end
     local ok, len = pcall(utf8.len, str)
@@ -81,8 +75,6 @@ end
 -- -------------------------------------------------------------------------
 
 --- Centers the viewport on the selected match row.
--- @param tab table: The editor tab instance.
--- @param row number: The line index to focus.
 local function syncViewport(tab, row)
     if not tab then return end
     tab.cy = row
@@ -94,7 +86,6 @@ local function syncViewport(tab, row)
 end
 
 --- Highlights and moves the cursor to the current active match.
--- @param tab table: The active editor tab.
 function Search.jumpToCurrentMatch(tab)
     if not tab or #Search.matches == 0 then return end
     local m = Search.matches[Search.matchIdx]
@@ -110,7 +101,6 @@ end
 
 --- Executes the full string scan across all lines in the active tab.
 -- Called after the debounce timer expires to avoid locking up during fast typing.
--- @param tab table: Active tab to search through.
 function Search.executeSearch(tab)
     Search.matches = {}
     Search.byRow = {}
@@ -178,7 +168,6 @@ function Search.executeSearch(tab)
 end
 
 --- Schedules a search execution through the debouncer.
--- @param tab table: The active editor tab.
 function Search.scheduleSearch(tab)
     Search.targetTab = tab
     Search.debounceTimer = Search.debounceDelay
@@ -186,7 +175,6 @@ function Search.scheduleSearch(tab)
 end
 
 --- Must be called inside love.update(dt) to tick the debounce timer.
--- @param dt number: Delta time in seconds.
 function Search.update(dt)
     if Search.isDirty then
         Search.debounceTimer = Search.debounceTimer - (dt or 0)
@@ -201,7 +189,6 @@ end
 -- -------------------------------------------------------------------------
 
 --- Opens the search dialog and prefills selection if one exists.
--- @param tab table: The active editor tab.
 function Search.open(tab)
     Search.visible   = true
     Search.active    = true
@@ -233,7 +220,6 @@ function Search.close()
 end
 
 --- Selects the next match occurrence.
--- @param tab table: The active editor tab.
 function Search.next(tab)
     if #Search.matches == 0 then return end
     Search.matchIdx = (Search.matchIdx % #Search.matches) + 1
@@ -241,7 +227,6 @@ function Search.next(tab)
 end
 
 --- Selects the previous match occurrence.
--- @param tab table: The active editor tab.
 function Search.prev(tab)
     if #Search.matches == 0 then return end
     Search.matchIdx = Search.matchIdx - 1
@@ -250,8 +235,6 @@ function Search.prev(tab)
 end
 
 --- Handles character inputs with debounced search execution.
--- @param t string: The text input from love.textinput.
--- @param tab table: The active editor tab.
 function Search.textinput(t, tab)
     if not Search.visible then return end
     Search.query = Search.query .. tostring(t or "")
@@ -259,7 +242,6 @@ function Search.textinput(t, tab)
 end
 
 --- Handles backspace deletion with debounced search execution.
--- @param tab table: The active editor tab.
 function Search.backspace(tab)
     if not Search.visible then return end
     local ok, offset = pcall(utf8.offset, Search.query, -1)
@@ -315,7 +297,6 @@ end
 -- -------------------------------------------------------------------------
 
 --- Renders the search floating bar UI.
--- @param font userdata: Font used for rendering.
 function Search.draw(font)
     if not Search.visible then return end
 
