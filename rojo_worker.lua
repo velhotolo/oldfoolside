@@ -1,5 +1,5 @@
 -- =========================================================================
--- ROJO_WORKER.LUA — Background Rojo Live-Sync Server Thread (Roblox Studio)
+-- ROJO_WORKER.LUA - Background Rojo Live-Sync Server Thread (Roblox Studio)
 -- =========================================================================
 local job = ...
 local ch = love.thread.getChannel("rojo_out")
@@ -30,7 +30,7 @@ else
 end
 
 send("log", "=== ROJO LIVE-SYNC (" .. projectDir .. ") ===")
-send("status", "Rojo live-sync ON (127.0.0.1:" .. port .. ") — Connect in Roblox Studio!")
+send("status", "Rojo live-sync ON (127.0.0.1:" .. port .. ") - Connect in Roblox Studio!")
 
 local handle = io.popen(cmd, "r")
 if not handle then

@@ -1,5 +1,5 @@
 -- =========================================================================
--- KOTLIN_WORKER.LUA — Background Kotlin Compiler & Runner Thread
+-- KOTLIN_WORKER.LUA - Background Kotlin Compiler & Runner Thread
 -- =========================================================================
 local job = ...
 local ch = love.thread.getChannel("kotlin_out")

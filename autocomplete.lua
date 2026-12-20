@@ -1,4 +1,4 @@
--- Autocomplete popup powered by Lua and LÖVE reserved words, dictionaries, and macros
+-- Autocomplete popup powered by language keywords, standard libraries, and macros
 local autocomplete = {
     suggestions = {},
     selectedIdx = 1,
@@ -10,14 +10,14 @@ function autocomplete.isOpen()
     return #autocomplete.suggestions > 0
 end
 
--- Clears all suggestions and resets the autocomplete state
+-- Clears all suggestions and resets autocomplete state
 function autocomplete.close()
     autocomplete.suggestions = {}
     autocomplete.selectedIdx = 1
     autocomplete.prefix = ""
 end
 
--- Scans the word before the cursor and populates up to 8 matching dictionary suggestions
+-- Scans the word before the cursor and populates up to 8 matching suggestions
 function autocomplete.update(tab, dict)
     autocomplete.close()
 
@@ -71,14 +71,13 @@ function autocomplete.accept(tab)
     return true
 end
 
--- Renders the autocomplete suggestion box anchored below the cursor
-        function autocomplete.draw(font, tab, offsetX)
+-- Renders the autocomplete suggestion box anchored near the cursor
+function autocomplete.draw(font, tab, offsetX)
     if not autocomplete.isOpen() then return end
 
+    local winW, winH = love.graphics.getDimensions()
     local lineH  = font:getHeight() + 4
-    local before = string.sub(tab.lines[tab.cy], 1, tab.cx - 1)
-  local boxX = (offsetX or 0) + 60 + font:getWidth(before)
-    local boxY   = 45 + (tab.cy - tab.scrollY) * lineH
+    local before = string.sub(tab.lines[tab.cy] or "", 1, math.max(0, (tab.cx or 1) - 1))
 
     -- Calculate box dimensions based on the longest suggestion
     local boxW = 180
@@ -86,6 +85,15 @@ end
         boxW = math.max(boxW, font:getWidth(word) + 24)
     end
     local boxH = #autocomplete.suggestions * lineH + 8
+
+    local boxX = (offsetX or 0) + 60 + font:getWidth(before)
+    boxX = math.max(8, math.min(boxX, winW - boxW - 8))
+
+    -- Place below cursor by default; flip above cursor if close to the status bar
+    local boxY = 45 + (tab.cy - tab.scrollY) * lineH
+    if boxY + boxH > winH - 38 then
+        boxY = math.max(38, 45 + (tab.cy - 1 - tab.scrollY) * lineH - boxH)
+    end
 
     -- Background and border
     love.graphics.setColor(0.11, 0.12, 0.16, 0.96)

@@ -1,5 +1,5 @@
 -- =========================================================================
--- RUNNER.LUA — Triple Runner (LÖVE2D + Async Kotlin + Roblox/Rojo Live-Sync)
+-- RUNNER.LUA - Multi-language runner (LOVE2D, Kotlin, and Rojo live-sync)
 -- =========================================================================
 local runner = {
     kotlinThread = nil,
@@ -36,7 +36,7 @@ local function isLuauTab(tab)
     return tab.mode == "luau" or (tab.name and tab.name:match("%.luau$") ~= nil)
 end
 
--- Finds the rojo executable even when LÖVE is launched from a GUI menu on Arch Linux
+-- Locates the rojo executable even when launched from a desktop menu
 local cachedRojoBin = nil
 local function findRojoBin()
     if cachedRojoBin and fileExists(cachedRojoBin) then return cachedRojoBin end
@@ -89,7 +89,7 @@ function runner.findRojoProjectRoot(filepath)
 end
 
 -- Stops any managed rojo serve process cleanly
-function runner.stopRojo(Terminal, abyss)
+function runner.stopRojo(Terminal, statusbar)
     local wasRunning = runner.isRunningRojo
     if runner.rojoPidFile and fileExists(runner.rojoPidFile) then
         local f = io.open(runner.rojoPidFile, "r")
@@ -106,14 +106,14 @@ function runner.stopRojo(Terminal, abyss)
     runner.rojoProjectDir = nil
     if wasRunning then
         if Terminal and Terminal.addLine then Terminal.addLine("[ROJO] Stopped live-sync server.") end
-        if abyss and abyss.set then abyss.set("Rojo live-sync stopped.", false) end
+        if statusbar and statusbar.set then statusbar.set("Rojo live-sync stopped.", false) end
         return true, "Rojo live-sync stopped."
     end
     return false, "Rojo is not running."
 end
 
 -- Starts rojo serve for a Roblox project root
-function runner.startRojo(rojoRoot, Terminal, abyss)
+function runner.startRojo(rojoRoot, Terminal, statusbar)
     local rojoBin = findRojoBin()
     if not rojoBin then
         return false, "Rojo binary not found! Install via rokit/cargo/AUR (see F3 terminal)."
@@ -143,11 +143,11 @@ function runner.startRojo(rojoRoot, Terminal, abyss)
         pidFile    = runner.rojoPidFile,
     })
 
-    return true, "Rojo LIVE (127.0.0.1:" .. runner.rojoPort .. ") — Connect in Roblox Studio!"
+    return true, "Rojo LIVE (127.0.0.1:" .. runner.rojoPort .. ") - Connect in Roblox Studio!"
 end
 
 -- Opens or initializes a Roblox Rojo project folder via zenity/kdialog [F6]
-function runner.initOrPickRojoProject(openFileFn, Terminal, abyss)
+function runner.initOrPickRojoProject(openFileFn, Terminal, statusbar)
     local pickerCmd = 'if command -v zenity >/dev/null 2>&1; then zenity --file-selection --directory --title="Select Roblox Rojo Project Folder" 2>/dev/null; elif command -v kdialog >/dev/null 2>&1; then kdialog --getexistingdirectory "$HOME" 2>/dev/null; fi'
     local h = io.popen(pickerCmd)
     local dir = h and (h:read("*l") or ""):match("^%s*(.-)%s*$") or ""
@@ -229,13 +229,13 @@ function runner.initOrPickRojoProject(openFileFn, Terminal, abyss)
         if firstFile ~= "" then openFileFn(firstFile) end
     end
 
-    local ok, msg = runner.startRojo(dir, Terminal, abyss)
-    if Terminal and Terminal.open and not ok then Terminal.open() end
+    local ok, msg = runner.startRojo(dir, Terminal, statusbar)
+    if Terminal and Terminal.open and not ok then Terminal.open(dir) end
     return ok, msg
 end
 
--- Validates tabs, saves them, and launches Kotlin, Roblox/Rojo, or LÖVE2D
-function runner.run(tabs, projectDir, activeTab, Terminal, abyss)
+-- Validates tabs, saves them, and launches Kotlin, Roblox/Rojo, or LOVE2D
+function runner.run(tabs, projectDir, activeTab, Terminal, statusbar)
     projectDir = projectDir or "."
     activeTab = activeTab or (tabs and tabs[1])
 
@@ -274,7 +274,7 @@ function runner.run(tabs, projectDir, activeTab, Terminal, abyss)
         kotlinChannel:clear()
 
         if Terminal and Terminal.open then
-            Terminal.open()
+            Terminal.open(ktDir)
             Terminal.addLine("[F5] Starting Kotlin build...")
         end
 
@@ -295,7 +295,7 @@ function runner.run(tabs, projectDir, activeTab, Terminal, abyss)
             if isLuauTab(tab) then
                 tab:checkErrors()
                 if tab.errorMsg then
-                    return false, "Luau error in " .. tab.name .. " — fix before syncing!"
+                    return false, "Luau error in " .. tab.name .. " - fix before syncing!"
                 end
             end
         end
@@ -319,10 +319,10 @@ function runner.run(tabs, projectDir, activeTab, Terminal, abyss)
             return false, "No default.project.json found! Press F6 to open/create a Roblox Rojo project."
         end
 
-        return runner.startRojo(rojoRoot, Terminal, abyss)
+        return runner.startRojo(rojoRoot, Terminal, statusbar)
     end
 
-    -- 3. LUA FLOW (Auto-detect standalone .lua script vs LÖVE2D project)
+    -- 3. LUA FLOW (Auto-detect standalone .lua script vs LOVE2D project)
     for _, tab in ipairs(tabs) do
         if not isKotlinTab(tab) and not isLuauTab(tab) then
             tab:checkErrors()
@@ -347,15 +347,15 @@ function runner.run(tabs, projectDir, activeTab, Terminal, abyss)
     local isLoveProject = fileExists(targetDir .. "/conf.lua") or (codeText:match("love%.[a-zA-Z_]+") ~= nil)
 
     if not isLoveProject then
-        return runner.runLuaInTerminal(activeTab, projectDir, Terminal, abyss)
+        return runner.runLuaInTerminal(activeTab, projectDir, Terminal, statusbar)
     end
 
     os.execute("love " .. sq(targetDir) .. " &")
-    return true, "Running LÖVE2D project (" .. targetDir .. ")..."
+    return true, "Running LOVE2D project (" .. targetDir .. ")..."
 end
 
 -- Executes the active .lua file directly inside the integrated Terminal [F7]
-function runner.runLuaInTerminal(activeTab, projectDir, Terminal, abyss)
+function runner.runLuaInTerminal(activeTab, projectDir, Terminal, statusbar)
     if not activeTab then return false, "No active tab." end
     if isKotlinTab(activeTab) or isLuauTab(activeTab) then
         return false, "Active tab is not a Lua (.lua) file."
@@ -380,7 +380,8 @@ function runner.runLuaInTerminal(activeTab, projectDir, Terminal, abyss)
     end
 
     if Terminal and Terminal.open then
-        Terminal.open()
+        local scriptDir = Terminal.getDirFromFilepath and Terminal.getDirFromFilepath(path) or projectDir
+        Terminal.open(scriptDir)
         Terminal.addLine("=== LUA RUN: " .. (activeTab.name or path) .. " ===")
         Terminal.execute(string.format('"%s" "%s"', luaBin, path))
     end
@@ -388,14 +389,14 @@ function runner.runLuaInTerminal(activeTab, projectDir, Terminal, abyss)
 end
 
 -- Drains background Kotlin and Rojo worker messages without blocking the IDE UI
-function runner.update(tabs, Terminal, abyss)
+function runner.update(tabs, Terminal, statusbar)
     if runner.isRunningKotlin then
         while true do
             local msg = kotlinChannel:pop()
             if not msg then break end
 
             if msg.type == "status" then
-                if abyss and abyss.set then abyss.set(msg.text, false) end
+                if statusbar and statusbar.set then statusbar.set(msg.text, false) end
             elseif msg.type == "log" then
                 if Terminal and Terminal.addLine then Terminal.addLine(msg.text) end
             elseif msg.type == "compile_error" then
@@ -413,15 +414,15 @@ function runner.update(tabs, Terminal, abyss)
                         end
                     end
                 end
-                if abyss and abyss.set then abyss.set("Kotlin compile error! Check Terminal (F3).", true) end
+                if statusbar and statusbar.set then statusbar.set("Kotlin compile error! Check Terminal (F3).", true) end
             elseif msg.type == "error" then
                 if Terminal and Terminal.addLine then Terminal.addLine("[ERROR] " .. msg.text) end
-                if abyss and abyss.set then abyss.set(msg.text, true) end
+                if statusbar and statusbar.set then statusbar.set(msg.text, true) end
             elseif msg.type == "done" then
                 runner.isRunningKotlin = false
                 local lower = msg.text:lower()
                 local isErr = (lower:find("fail") ~= nil) or (lower:find("error") ~= nil) or (lower:find("abort") ~= nil)
-                if abyss and abyss.set then abyss.set(msg.text, isErr) end
+                if statusbar and statusbar.set then statusbar.set(msg.text, isErr) end
             end
         end
 
@@ -441,16 +442,16 @@ function runner.update(tabs, Terminal, abyss)
             if not msg then break end
 
             if msg.type == "status" then
-                if abyss and abyss.set then abyss.set(msg.text, false) end
+                if statusbar and statusbar.set then statusbar.set(msg.text, false) end
             elseif msg.type == "log" then
                 if Terminal and Terminal.addLine then Terminal.addLine(msg.text) end
             elseif msg.type == "error" then
                 if Terminal and Terminal.addLine then Terminal.addLine("[ROJO ERROR] " .. msg.text) end
-                if abyss and abyss.set then abyss.set("Rojo: " .. msg.text, true) end
+                if statusbar and statusbar.set then statusbar.set("Rojo: " .. msg.text, true) end
             elseif msg.type == "done" then
                 runner.isRunningRojo = false
                 runner.rojoProjectDir = nil
-                if abyss and abyss.set then abyss.set(msg.text, false) end
+                if statusbar and statusbar.set then statusbar.set(msg.text, false) end
             end
         end
 

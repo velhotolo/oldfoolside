@@ -1,3 +1,4 @@
+-- Application window and module configuration
 function love.conf(t)
     t.identity = "oldfoolide"
     t.version = "11.5"
@@ -10,4 +11,3 @@ function love.conf(t)
     t.modules.physics = false
     t.modules.joystick = false
 end
-

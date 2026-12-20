@@ -1,5 +1,5 @@
 -- =========================================================================
--- SYNTAX.LUA — Crash-Proof Syntax Highlighter (Lua / Luau / Kotlin)
+-- SYNTAX.LUA - Crash-Proof Syntax Highlighter (Lua / Luau / Kotlin)
 -- =========================================================================
 local syntax = {}
 

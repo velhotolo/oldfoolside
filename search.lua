@@ -1,5 +1,5 @@
 -- =========================================================================
--- SEARCH.LUA
+-- SEARCH.LUA - Incremental in-file search overlay
 -- =========================================================================
 local utf8 = require("utf8")
 
@@ -8,25 +8,20 @@ local MAX_MATCHES = 5000
 local Search = {
     visible       = false,
     active        = false,
-    ativo         = false, -- Legacy alias kept for main.lua compatibility
     query         = "",
     matches       = {},
-    byRow         = {}, -- O(1) row lookup table used by drawPane
+    byRow         = {}, -- O(1) row lookup table used by pane renderer
     matchIdx      = 1,
     lineHeight    = 24,
 
-    -- Debounce settings to stop frame freeze while typing
-    debounceDelay = 0.15, -- 150ms after the last keypress
+    -- Debounce settings to avoid frame drops while typing
+    debounceDelay = 0.15,
     debounceTimer = 0,
     isDirty       = false,
     targetTab     = nil
 }
 
--- -------------------------------------------------------------------------
--- UTF-8 SAFETY UTILITIES
--- -------------------------------------------------------------------------
-
---- Safely truncates a UTF-8 string to a maximum character count.
+-- Safely truncates a UTF-8 string to a maximum character count
 local function truncateUTF8(str, maxChars)
     if not str then return "" end
     local ok, valid = pcall(utf8.len, str)
@@ -44,7 +39,7 @@ local function truncateUTF8(str, maxChars)
     return str
 end
 
---- Sanitizes invalid UTF-8 sequences to prevent LÖVE print crashes.
+-- Sanitizes invalid UTF-8 sequences to prevent rendering errors
 local function cleanUTF8(str)
     if not str then return "" end
     local ok, len = pcall(utf8.len, str)
@@ -63,29 +58,35 @@ local function cleanUTF8(str)
             end
             i = nextPos
         else
-            -- Skip invalid byte safely so the loop always advances
             i = i + 1
         end
     end
     return table.concat(parts)
 end
 
--- -------------------------------------------------------------------------
--- NAVIGATION & HIGHLIGHTING
--- -------------------------------------------------------------------------
+-- Resets the query, matches, and debounce state to a clean slate
+local function resetState()
+    Search.query         = ""
+    Search.matches       = {}
+    Search.byRow         = {}
+    Search.matchIdx      = 1
+    Search.isDirty       = false
+    Search.debounceTimer = 0
+end
 
---- Centers the viewport on the selected match row.
+-- Centers the viewport on the selected match row
 local function syncViewport(tab, row)
     if not tab then return end
     tab.cy = row
     local winH = love.graphics.getHeight()
-    local lineH = 20
+    local font = love.graphics.getFont()
+    local lineH = ((font and font:getHeight()) or 16) + 4
     local visibleLines = math.max(1, math.floor((winH - 45 - 34) / lineH))
     local margin = math.floor(visibleLines / 2)
     tab.scrollY = math.max(0, row - margin)
 end
 
---- Highlights and moves the cursor to the current active match.
+-- Highlights and moves the cursor to the active match
 function Search.jumpToCurrentMatch(tab)
     if not tab or #Search.matches == 0 then return end
     local m = Search.matches[Search.matchIdx]
@@ -99,8 +100,7 @@ function Search.jumpToCurrentMatch(tab)
     syncViewport(tab, m.row)
 end
 
---- Executes the full string scan across all lines in the active tab.
--- Called after the debounce timer expires to avoid locking up during fast typing.
+-- Scans all lines in the active tab for case-insensitive plain-text matches
 function Search.executeSearch(tab)
     Search.matches = {}
     Search.byRow = {}
@@ -118,7 +118,6 @@ function Search.executeSearch(tab)
     local foundAhead = false
     local matchCount = 0
 
-    -- Bounded plain-text scan across lines
     for row, line in ipairs(tab.lines) do
         local lLower = tostring(line or ""):lower()
         local lineLen = #lLower
@@ -142,13 +141,12 @@ function Search.executeSearch(tab)
             end
             table.insert(Search.byRow[row], match)
 
-            -- Keep focus on the closest match ahead of the current cursor
+            -- Focus the closest match ahead of the current cursor position
             if not foundAhead and (row > curY or (row == curY and startPos >= curX)) then
                 bestIndex = matchCount
                 foundAhead = true
             end
 
-            -- Always guarantee forward progress
             s = math.max(s + 1, endPos + 1)
 
             if matchCount >= MAX_MATCHES then
@@ -167,14 +165,14 @@ function Search.executeSearch(tab)
     end
 end
 
---- Schedules a search execution through the debouncer.
+-- Schedules a debounced search pass
 function Search.scheduleSearch(tab)
     Search.targetTab = tab
     Search.debounceTimer = Search.debounceDelay
     Search.isDirty = true
 end
 
---- Must be called inside love.update(dt) to tick the debounce timer.
+-- Ticks the debounce timer each frame
 function Search.update(dt)
     if Search.isDirty then
         Search.debounceTimer = Search.debounceTimer - (dt or 0)
@@ -184,49 +182,30 @@ function Search.update(dt)
     end
 end
 
--- -------------------------------------------------------------------------
--- SEARCH CONTROLS
--- -------------------------------------------------------------------------
-
---- Opens the search dialog and prefills selection if one exists.
+-- Opens the search bar with a clean, empty query ready for a new term
 function Search.open(tab)
+    resetState()
     Search.visible   = true
     Search.active    = true
-    Search.ativo     = true
     Search.targetTab = tab
-
-    if tab and tab.hasSelection and tab:hasSelection() then
-        local txt = tab:getSelectedText()
-        if txt and not txt:find("\n") then
-            Search.query = txt
-            Search.executeSearch(tab)
-            return
-        end
-    end
-
-    if Search.query ~= "" then
-        Search.executeSearch(tab)
-    end
 end
 
---- Closes the search dialog and clears search state.
+-- Closes the search bar and clears the query and match list
 function Search.close()
-    Search.visible = false
-    Search.active  = false
-    Search.ativo   = false
-    Search.isDirty = false
-    Search.matches = {}
-    Search.byRow   = {}
+    Search.visible   = false
+    Search.active    = false
+    Search.targetTab = nil
+    resetState()
 end
 
---- Selects the next match occurrence.
+-- Advances to the next match occurrence
 function Search.next(tab)
     if #Search.matches == 0 then return end
     Search.matchIdx = (Search.matchIdx % #Search.matches) + 1
     Search.jumpToCurrentMatch(tab)
 end
 
---- Selects the previous match occurrence.
+-- Moves to the previous match occurrence
 function Search.prev(tab)
     if #Search.matches == 0 then return end
     Search.matchIdx = Search.matchIdx - 1
@@ -234,30 +213,26 @@ function Search.prev(tab)
     Search.jumpToCurrentMatch(tab)
 end
 
---- Handles character inputs with debounced search execution.
+-- Appends typed characters to the query and schedules a search
 function Search.textinput(t, tab)
     if not Search.visible then return end
     Search.query = Search.query .. tostring(t or "")
     Search.scheduleSearch(tab)
 end
 
---- Handles backspace deletion with debounced search execution.
+-- Removes the last UTF-8 character from the query
 function Search.backspace(tab)
     if not Search.visible then return end
     local ok, offset = pcall(utf8.offset, Search.query, -1)
-    if ok and offset then
+    if ok and offset and offset > 1 then
         Search.query = string.sub(Search.query, 1, offset - 1)
         Search.scheduleSearch(tab)
     else
-        Search.query = ""
-        Search.matches = {}
-        Search.byRow = {}
-        Search.matchIdx = 1
-        Search.isDirty = false
+        resetState()
     end
 end
 
---- Handles mouse clicks on search navigation buttons.
+-- Handles mouse clicks on the floating search bar controls
 function Search.mousepressed(mx, my, button, tab)
     if not Search.visible or button ~= 1 then return false end
 
@@ -271,19 +246,19 @@ function Search.mousepressed(mx, my, button, tab)
         return false
     end
 
-    -- Close [x] Button
+    -- Close [x] button
     if mx >= boxX + boxW - 30 and mx <= boxX + boxW - 6 then
         Search.close()
         return true
     end
 
-    -- Next [v] Button
+    -- Next [v] button
     if mx >= boxX + boxW - 60 and mx <= boxX + boxW - 34 then
         Search.next(tab)
         return true
     end
 
-    -- Previous [^] Button
+    -- Previous [^] button
     if mx >= boxX + boxW - 90 and mx <= boxX + boxW - 64 then
         Search.prev(tab)
         return true
@@ -292,11 +267,7 @@ function Search.mousepressed(mx, my, button, tab)
     return true
 end
 
--- -------------------------------------------------------------------------
--- SEARCH BAR DRAW ROUTINE
--- -------------------------------------------------------------------------
-
---- Renders the search floating bar UI.
+-- Renders the floating search bar overlay
 function Search.draw(font)
     if not Search.visible then return end
 
@@ -306,7 +277,7 @@ function Search.draw(font)
     local boxX = w - boxW - 20
     local boxY = 46
 
-    -- Container Background Panel
+    -- Container panel
     love.graphics.setColor(0.12, 0.14, 0.18, 0.98)
     love.graphics.rectangle("fill", boxX, boxY, boxW, boxH, 6, 6)
     love.graphics.setColor(0.35, 0.45, 0.65, 0.9)
@@ -314,17 +285,17 @@ function Search.draw(font)
     love.graphics.rectangle("line", boxX, boxY, boxW, boxH, 6, 6)
     love.graphics.setLineWidth(1)
 
-    -- "Find:" Label
+    -- Label
     love.graphics.setColor(0.40, 0.75, 1.0)
     love.graphics.print("Find:", boxX + 12, boxY + 10)
 
-    -- Query String with blinking cursor
+    -- Query text with blinking cursor
     local cursor = (math.floor(love.timer.getTime() * 2) % 2 == 0) and "|" or ""
     local safeText = truncateUTF8(cleanUTF8(Search.query), 24)
     love.graphics.setColor(0.95, 0.95, 0.95)
     love.graphics.print(safeText .. cursor, boxX + 58, boxY + 10)
 
-    -- Results Counter
+    -- Match counter
     local countText = ""
     if Search.isDirty then
         countText = "..."
@@ -338,20 +309,20 @@ function Search.draw(font)
     love.graphics.setColor(0.60, 0.65, 0.75)
     love.graphics.printf(countText, boxX + 180, boxY + 10, boxW - 280, "right")
 
-    -- Navigation Button: Previous (^)
+    -- Previous (^) button
     local btnY = boxY + 7
     love.graphics.setColor(0.20, 0.24, 0.32, 0.95)
     love.graphics.rectangle("fill", boxX + boxW - 90, btnY, 24, 24, 4, 4)
     love.graphics.setColor(0.80, 0.85, 0.95)
     love.graphics.printf("^", boxX + boxW - 90, btnY + 4, 24, "center")
 
-    -- Navigation Button: Next (v)
+    -- Next (v) button
     love.graphics.setColor(0.20, 0.24, 0.32, 0.95)
     love.graphics.rectangle("fill", boxX + boxW - 60, btnY, 24, 24, 4, 4)
     love.graphics.setColor(0.80, 0.85, 0.95)
     love.graphics.printf("v", boxX + boxW - 60, btnY + 4, 24, "center")
 
-    -- Navigation Button: Close (x)
+    -- Close (x) button
     love.graphics.setColor(0.60, 0.20, 0.25, 0.95)
     love.graphics.rectangle("fill", boxX + boxW - 30, btnY, 24, 24, 4, 4)
     love.graphics.setColor(1, 1, 1)
@@ -361,4 +332,3 @@ function Search.draw(font)
 end
 
 return Search
-

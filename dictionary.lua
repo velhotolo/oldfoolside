@@ -23,12 +23,12 @@ local dictionary = {
     "os.clock", "os.date", "os.difftime", "os.execute", "os.exit", "os.getenv",
     "os.remove", "os.rename", "os.setlocale", "os.time", "os.tmpname",
 
-    -- LÖVE 11.5 Callbacks e Modules
+    -- LOVE 11.5 callbacks and modules
     "love.graphics.print", "love.graphics.rectangle", "love.graphics.setColor", "love.graphics.clear",
     "love.graphics.draw", "love.graphics.newImage", "love.graphics.newFont", "love.graphics.setScissor",
     "love.window.setTitle", "love.window.setMode", "love.keyboard.isDown", "love.timer.getTime",
 
-    -- Luau / Roblox Keywords e Types
+    -- Luau / Roblox keywords and types
     "continue", "export", "typeof",
     "number", "string", "boolean", "any", "unknown", "never", "buffer",
 

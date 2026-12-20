@@ -5,7 +5,7 @@ local tab_class         = require("tab")
 local syntax            = require("syntax")
 local help              = require("help")
 local tabbar            = require("tabbar")
-local abyss             = require("abyss")
+local statusbar         = require("statusbar")
 local autocomplete      = require("autocomplete")
 local dictionary        = require("dictionary")
 local runner            = require("runner")
@@ -26,7 +26,7 @@ local AUTOSAVE_INTERVAL = 30
 local swallowText       = false
 
 -- -------------------------------------------------------------------------
--- DEFENSIVE UTILITIES (ANTI-NIL & CRASH SHIELDS)
+-- Defensive string and buffer utilities
 -- -------------------------------------------------------------------------
 
 local function safeSub(str, i, j)
@@ -58,11 +58,8 @@ end
 local function loadCodeFont(size)
     size = size or 16
     local candidatePaths = {
-        "DejaVu Sans Mono for Powerline.ttf",
-        "fonts/DejaVu Sans Mono for Powerline.ttf",
-        "DejaVuSansMono.ttf",
-        "fonts/DejaVuSansMono.ttf",
-        "dejavu.ttf"
+        "dejavu.ttf",
+        "fonts/dejavu.ttf"
     }
 
     for _, path in ipairs(candidatePaths) do
@@ -110,11 +107,11 @@ local function autosaveAll()
             if ok then saved = saved + 1 end
         end
     end
-    if saved > 0 and abyss and abyss.set then
+    if saved > 0 and statusbar and statusbar.set then
         if runner and runner.isRunningRojo then
-            abyss.set("Auto-synced " .. saved .. " file(s) to Roblox Studio (Rojo)")
+            statusbar.set("Auto-synced " .. saved .. " file(s) to Roblox Studio (Rojo)")
         else
-            abyss.set("Auto-saved " .. saved .. " file(s)")
+            statusbar.set("Auto-saved " .. saved .. " file(s)")
         end
     end
 end
@@ -136,6 +133,19 @@ local function snapUtf8(line, pos)
     return pos
 end
 
+-- Returns the resolved directory of a tab's saved file, or nil if unsaved
+local function getSavedFileDir(tab)
+    if not tab or not tab.filepath or tab.filepath == "" then
+        return nil
+    end
+    if Terminal and Terminal.getDirFromFilepath then
+        return Terminal.getDirFromFilepath(tab.filepath)
+    end
+    return nil
+end
+
+-- Keeps the cursor within the visible viewport with a lookahead margin so
+-- the editor scrolls before the cursor reaches the bottom or top edge
 local function ensureCursorVisible(tab)
     if not tab then return end
     sanitizeTab(tab)
@@ -145,11 +155,15 @@ local function ensureCursorVisible(tab)
     local bottomBarH = 34
     local winH = love.graphics.getHeight()
     local visibleLines = math.max(1, math.floor((winH - topY - bottomBarH) / lineH))
+    local scrollMargin = math.min(3, math.floor((visibleLines - 1) / 2))
 
-    if (tab.cy - 1) < tab.scrollY then
-        tab.scrollY = math.max(0, tab.cy - 1)
-    elseif tab.cy > tab.scrollY + visibleLines then
-        tab.scrollY = math.max(0, tab.cy - visibleLines)
+    local topThreshold = tab.scrollY + scrollMargin
+    local bottomThreshold = tab.scrollY + visibleLines - scrollMargin
+
+    if (tab.cy - 1) < topThreshold then
+        tab.scrollY = math.max(0, (tab.cy - 1) - scrollMargin)
+    elseif tab.cy > bottomThreshold then
+        tab.scrollY = math.max(0, tab.cy - (visibleLines - scrollMargin))
     end
 end
 
@@ -173,21 +187,21 @@ local function openFile(filepath)
             else
                 activeTabIdx = i
             end
-            if abyss and abyss.set then abyss.set("Already open: " .. tab.name) end
+            if statusbar and statusbar.set then statusbar.set("Already open: " .. tab.name) end
             return
         end
     end
 
     local file, err = io.open(filepath, "r")
     if not file then
-        if abyss and abyss.set then abyss.set("Failed to open: " .. tostring(err), true) end
+        if statusbar and statusbar.set then statusbar.set("Failed to open: " .. tostring(err), true) end
         return
     end
 
     local content = file:read("*a")
     file:close()
     if not utf8.len(content) then
-        if abyss and abyss.set then abyss.set("Not a UTF-8 file: " .. filepath, true) end
+        if statusbar and statusbar.set then statusbar.set("Not a UTF-8 file: " .. filepath, true) end
         return
     end
 
@@ -201,8 +215,12 @@ local function openFile(filepath)
         activeTabIdx = #tabs
     end
 
+    if Terminal and not Terminal.isOpen then
+        local dir = getSavedFileDir(newTab)
+        if dir then Terminal.setWorkingDir(dir) end
+    end
     if autocomplete and autocomplete.close then autocomplete.close() end
-    if abyss and abyss.set then abyss.set("Opened: " .. name) end
+    if statusbar and statusbar.set then statusbar.set("Opened: " .. name) end
 end
 
 function love.filedropped(file)
@@ -213,7 +231,7 @@ end
 
 local function closeTab(idxToClose, force)
     if #tabs <= 1 then
-        if abyss and abyss.set then abyss.set("Cannot close the last tab!", true) end
+        if statusbar and statusbar.set then statusbar.set("Cannot close the last tab!", true) end
         return
     end
 
@@ -222,8 +240,8 @@ local function closeTab(idxToClose, force)
 
     if not force and targetTab.isModified and targetTab:isModified() then
         pendingCloseIdx = idxToClose
-        if abyss and abyss.set then
-            abyss.set("Save changes to " .. targetTab.name .. "? (Y)es / (N)o / (Esc) Cancel", true)
+        if statusbar and statusbar.set then
+            statusbar.set("Save changes to " .. targetTab.name .. "? (Y)es / (N)o / (Esc) Cancel", true)
         end
         return
     end
@@ -241,7 +259,7 @@ local function closeTab(idxToClose, force)
     end
 
     if autocomplete and autocomplete.close then autocomplete.close() end
-    if abyss and abyss.set then abyss.set("Closed tab: " .. closedName) end
+    if statusbar and statusbar.set then statusbar.set("Closed tab: " .. closedName) end
 end
 
 local function screenToCursor(mx, my, tab, offsetX)
@@ -271,7 +289,7 @@ local function screenToCursor(mx, my, tab, offsetX)
 end
 
 -- -------------------------------------------------------------------------
--- LÖVE2D APPLICATION LIFECYCLE
+-- Application lifecycle
 -- -------------------------------------------------------------------------
 
 function love.load(args)
@@ -312,7 +330,7 @@ function love.update(dt)
 
     -- Always drain background Kotlin runner output even while overlays are open
     if runner and runner.update then
-        runner.update(tabs, Terminal, abyss)
+        runner.update(tabs, Terminal, statusbar)
     end
 
     if (help and help.visible) or pendingCloseIdx then return end
@@ -333,6 +351,10 @@ function love.update(dt)
         autosaveTimer = 0
         autosaveAll()
     end
+end
+
+function love.resize()
+    ensureCursorVisible(getActiveTab())
 end
 
 function love.focus(focused)
@@ -362,7 +384,7 @@ function love.mousepressed(mx, my, button)
     local activeTab = getActiveTab()
     if not activeTab then return end
 
-    if search and (search.visible or search.ativo) and search.mousepressed then
+    if search and search.visible and search.mousepressed then
         if search.mousepressed(mx, my, button, activeTab) then
             return
         end
@@ -370,7 +392,7 @@ function love.mousepressed(mx, my, button)
 
     if activeTab.renaming and activeTab.cancelRename then
         activeTab:cancelRename()
-        if abyss and abyss.set then abyss.set("Rename cancelled") end
+        if statusbar and statusbar.set then statusbar.set("Rename cancelled") end
     end
 
     if button == 1 then
@@ -387,8 +409,8 @@ function love.mousepressed(mx, my, button)
                     activeTabIdx = clicked
                 end
                 if autocomplete and autocomplete.close then autocomplete.close() end
-                if abyss and abyss.set and tabs[clicked] then
-                    abyss.set("Switched to: " .. tabs[clicked].name)
+                if statusbar and statusbar.set and tabs[clicked] then
+                    statusbar.set("Switched to: " .. tabs[clicked].name)
                 end
                 return
             end
@@ -447,21 +469,22 @@ function love.textinput(t)
 
     if tab.renaming then
         if tab.renameInput then tab:renameInput(t) end
-        if abyss and abyss.set then abyss.set("Rename tab: " .. tostring(tab.renameBuffer or "") .. "|") end
+        if statusbar and statusbar.set then statusbar.set("Rename tab: " .. tostring(tab.renameBuffer or "") .. "|") end
         return
     end
 
-    if search and (search.visible or search.ativo) then
+    if search and search.visible then
         if search.textinput then search.textinput(t, tab) end
         return
     end
 
     if tab.insertText then tab:insertText(t) end
+    ensureCursorVisible(tab)
     if autocomplete and autocomplete.update then autocomplete.update(tab, dictionary) end
 end
 
 function love.keypressed(key)
-    if Terminal and Terminal.keypressed and Terminal.keypressed(key) then return end
+    if Terminal and Terminal.keypressed and Terminal.keypressed(key, getSavedFileDir(getActiveTab())) then return end
 
     if pendingCloseIdx then
         local idx = pendingCloseIdx
@@ -474,8 +497,8 @@ function love.keypressed(key)
                 local ok, path = targetTab:save(nil, true)
                 if ok then
                     closeTab(idx, true)
-                elseif abyss and abyss.set then
-                    abyss.set("Failed to save: " .. tostring(path), true)
+                elseif statusbar and statusbar.set then
+                    statusbar.set("Failed to save: " .. tostring(path), true)
                 end
             end
         elseif key == "n" then
@@ -484,7 +507,7 @@ function love.keypressed(key)
             closeTab(idx, true)
         elseif key == "escape" then
             pendingCloseIdx = nil
-            if abyss and abyss.set then abyss.set("Close cancelled") end
+            if statusbar and statusbar.set then statusbar.set("Close cancelled") end
         end
         return
     end
@@ -496,16 +519,16 @@ function love.keypressed(key)
     if tab.renaming then
         if key == "return" or key == "kpenter" then
             if tab.confirmRename and tab:confirmRename() then
-                if abyss and abyss.set then abyss.set("Renamed tab to: " .. tab.name) end
+                if statusbar and statusbar.set then statusbar.set("Renamed tab to: " .. tab.name) end
             else
-                if abyss and abyss.set then abyss.set("Rename cancelled or invalid") end
+                if statusbar and statusbar.set then statusbar.set("Rename cancelled or invalid") end
             end
         elseif key == "escape" then
             if tab.cancelRename then tab:cancelRename() end
-            if abyss and abyss.set then abyss.set("Rename cancelled") end
+            if statusbar and statusbar.set then statusbar.set("Rename cancelled") end
         elseif key == "backspace" then
             if tab.renameBackspace then tab:renameBackspace() end
-            if abyss and abyss.set then abyss.set("Rename tab: " .. tostring(tab.renameBuffer or "") .. "|") end
+            if statusbar and statusbar.set then statusbar.set("Rename tab: " .. tostring(tab.renameBuffer or "") .. "|") end
         end
         return
     end
@@ -515,9 +538,12 @@ function love.keypressed(key)
         return
     end
 
-    if search and (search.visible or search.ativo) then
+    if search and search.visible then
+        local ctrl  = love.keyboard.isDown("lctrl", "rctrl")
         local shift = love.keyboard.isDown("lshift", "rshift")
-        if key == "escape" then
+        if ctrl and key == "f" then
+            if search.open then search.open(tab) end
+        elseif key == "escape" then
             if search.close then search.close() end
         elseif key == "backspace" then
             if search.backspace then search.backspace(tab) end
@@ -536,43 +562,43 @@ function love.keypressed(key)
         return
     elseif key == "f2" then
         if #tabs < 2 then
-            if abyss and abyss.set then abyss.set("Open at least 2 tabs (Ctrl+T) for split-screen", true) end
+            if statusbar and statusbar.set then statusbar.set("Open at least 2 tabs (Ctrl+T) for split-screen", true) end
             return
         end
         splitScreen = not splitScreen
         if splitScreen then
             rightTabIdx = (activeTabIdx % #tabs) + 1
             activePane = 1
-            if abyss and abyss.set then abyss.set("Split-screen ON") end
+            if statusbar and statusbar.set then statusbar.set("Split-screen ON") end
         else
             activePane = 1
-            if abyss and abyss.set then abyss.set("Split-screen OFF") end
+            if statusbar and statusbar.set then statusbar.set("Split-screen OFF") end
         end
         if autocomplete and autocomplete.close then autocomplete.close() end
         return
     elseif key == "f3" then
-        if Terminal and Terminal.toggle then Terminal.toggle() end
+        if Terminal and Terminal.toggle then Terminal.toggle(getSavedFileDir(getActiveTab())) end
         return
     elseif key == "f5" then
         local shiftHeld = love.keyboard.isDown("lshift", "rshift")
         if shiftHeld and runner and runner.stopRojo then
-            local ok, msg = runner.stopRojo(Terminal, abyss)
-            if abyss and abyss.set then abyss.set(msg, not ok) end
+            local ok, msg = runner.stopRojo(Terminal, statusbar)
+            if statusbar and statusbar.set then statusbar.set(msg, not ok) end
         elseif runner and runner.run then
-            local ok, msg = runner.run(tabs, ".", getActiveTab(), Terminal, abyss)
-            if abyss and abyss.set then abyss.set(msg, not ok) end
+            local ok, msg = runner.run(tabs, ".", getActiveTab(), Terminal, statusbar)
+            if statusbar and statusbar.set then statusbar.set(msg, not ok) end
         end
         return
     elseif key == "f6" then
         if runner and runner.initOrPickRojoProject then
-            local ok, msg = runner.initOrPickRojoProject(openFile, Terminal, abyss)
-            if abyss and abyss.set then abyss.set(msg, not ok) end
+            local ok, msg = runner.initOrPickRojoProject(openFile, Terminal, statusbar)
+            if statusbar and statusbar.set then statusbar.set(msg, not ok) end
         end
         return
     elseif key == "f7" then
         if runner and runner.runLuaInTerminal then
-            local ok, msg = runner.runLuaInTerminal(getActiveTab(), ".", Terminal, abyss)
-            if abyss and abyss.set then abyss.set(msg, not ok) end
+            local ok, msg = runner.runLuaInTerminal(getActiveTab(), ".", Terminal, statusbar)
+            if statusbar and statusbar.set then statusbar.set(msg, not ok) end
         end
         return
     end
@@ -581,8 +607,8 @@ function love.keypressed(key)
         local activeT = getActiveTab()
         if activeT and activeT.toggleMode then
             local newMode = activeT:toggleMode()
-            if abyss and abyss.set then
-                abyss.set("Language mode switched to: " .. newMode:upper())
+            if statusbar and statusbar.set then
+                statusbar.set("Language mode switched to: " .. newMode:upper())
             end
         end
         return
@@ -597,6 +623,7 @@ function love.keypressed(key)
             return
         elseif key == "tab" or key == "return" or key == "kpenter" then
             autocomplete.accept(tab)
+            ensureCursorVisible(tab)
             return
         elseif key == "escape" then
             autocomplete.close()
@@ -635,6 +662,7 @@ function love.keypressed(key)
                 sanitizeTab(tab)
                 tab.cy = math.min(#tab.lines, startY + 1)
                 tab.cx = #(tab.lines[tab.cy] or "") + 1
+                ensureCursorVisible(tab)
                 if autocomplete and autocomplete.close then autocomplete.close() end
                 return
             end
@@ -645,23 +673,30 @@ function love.keypressed(key)
         else
             if tab.indent then tab:indent() end
         end
+        ensureCursorVisible(tab)
         if autocomplete and autocomplete.close then autocomplete.close() end
         return
     end
 
     if ctrl then
         if key == "s" then
-            local ok, path = tab:save(nil, true)
+            local defaultDir = (Terminal and Terminal.cwd) or "."
+            local ok, path = tab:save(defaultDir, true)
             if ok then
-                if abyss and abyss.set then
+                ensureCursorVisible(tab)
+                local dir = getSavedFileDir(tab)
+                if dir and Terminal and Terminal.setWorkingDir then
+                    Terminal.setWorkingDir(dir)
+                end
+                if statusbar and statusbar.set then
                     if runner and runner.isRunningRojo then
-                        abyss.set("Saved & synced to Roblox Studio: " .. tab.name)
+                        statusbar.set("Saved & synced to Roblox Studio: " .. tab.name)
                     else
-                        abyss.set("Saved: " .. tab.name)
+                        statusbar.set("Saved: " .. tab.name)
                     end
                 end
             else
-                if abyss and abyss.set then abyss.set("Failed to save: " .. tostring(path), true) end
+                if statusbar and statusbar.set then statusbar.set("Failed to save: " .. tostring(path), true) end
             end
         elseif key == "o" then
             local handle = io.popen('if command -v zenity >/dev/null 2>&1; then zenity --file-selection --title="Open file" 2>/dev/null; elif command -v kdialog >/dev/null 2>&1; then kdialog --getopenfilename "$HOME" 2>/dev/null; fi')
@@ -673,13 +708,15 @@ function love.keypressed(key)
         elseif key == "r" then
             if tab.startRename then tab:startRename() end
             if autocomplete and autocomplete.close then autocomplete.close() end
-            if abyss and abyss.set then abyss.set("Rename tab: " .. tostring(tab.renameBuffer or "") .. "|") end
+            if statusbar and statusbar.set then statusbar.set("Rename tab: " .. tostring(tab.renameBuffer or "") .. "|") end
         elseif key == "z" then
             if tab.undo then tab:undo() end
-            if abyss and abyss.set then abyss.set("Undo") end
+            ensureCursorVisible(tab)
+            if statusbar and statusbar.set then statusbar.set("Undo") end
         elseif key == "y" then
             if tab.redo then tab:redo() end
-            if abyss and abyss.set then abyss.set("Redo") end
+            ensureCursorVisible(tab)
+            if statusbar and statusbar.set then statusbar.set("Redo") end
         elseif key == "t" then
             local n = #tabs + 1
             local function taken(name)
@@ -690,7 +727,7 @@ function love.keypressed(key)
             local newName = "module_" .. n .. ".lua"
             table.insert(tabs, tab_class:new(newName))
             activeTabIdx = #tabs
-            if abyss and abyss.set then abyss.set("Created tab: " .. newName) end
+            if statusbar and statusbar.set then statusbar.set("Created tab: " .. newName) end
         elseif key == "w" then
             local idxToClose = (splitScreen and activePane == 2) and rightTabIdx or activeTabIdx
             closeTab(idxToClose)
@@ -702,7 +739,7 @@ function love.keypressed(key)
                 local text = tab:getSelectedText()
                 if text then
                     love.system.setClipboardText(text)
-                    if abyss and abyss.set then abyss.set("Copied to clipboard") end
+                    if statusbar and statusbar.set then statusbar.set("Copied to clipboard") end
                 end
             end
         elseif key == "x" then
@@ -710,24 +747,27 @@ function love.keypressed(key)
                 local text = tab:cut()
                 if text then
                     love.system.setClipboardText(text)
-                    if abyss and abyss.set then abyss.set("Cut to clipboard") end
+                    ensureCursorVisible(tab)
+                    if statusbar and statusbar.set then statusbar.set("Cut to clipboard") end
                 end
             end
         elseif key == "v" then
             local text = love.system.getClipboardText()
             if text and #text > 0 and tab.paste then
                 tab:paste(text)
+                ensureCursorVisible(tab)
                 if autocomplete and autocomplete.close then autocomplete.close() end
-                if abyss and abyss.set then abyss.set("Pasted from clipboard") end
+                if statusbar and statusbar.set then statusbar.set("Pasted from clipboard") end
             end
         elseif key == "d" then
             if tab.duplicateLine then tab:duplicateLine() end
+            ensureCursorVisible(tab)
             if autocomplete and autocomplete.close then autocomplete.close() end
-            if abyss and abyss.set then abyss.set("Duplicated line " .. tab.cy) end
+            if statusbar and statusbar.set then statusbar.set("Duplicated line " .. tab.cy) end
         elseif key == "a" then
             if tab.selectAll then tab:selectAll() end
             if autocomplete and autocomplete.close then autocomplete.close() end
-            if abyss and abyss.set then abyss.set("Selected all") end
+            if statusbar and statusbar.set then statusbar.set("Selected all") end
         elseif key == "right" then
             activeTabIdx = (activeTabIdx % #tabs) + 1
             if autocomplete and autocomplete.close then autocomplete.close() end
@@ -741,16 +781,19 @@ function love.keypressed(key)
     if key == "backspace" then
         if tab.backspace then tab:backspace() end
         sanitizeTab(tab)
+        ensureCursorVisible(tab)
         if autocomplete and autocomplete.update then autocomplete.update(tab, dictionary) end
     elseif key == "delete" then
         if tab.delete then tab:delete() end
         sanitizeTab(tab)
+        ensureCursorVisible(tab)
         if autocomplete and autocomplete.update then autocomplete.update(tab, dictionary) end
     elseif key == "return" or key == "kpenter" then
         if tab.newLine then tab:newLine() end
         sanitizeTab(tab)
+        ensureCursorVisible(tab)
         if autocomplete and autocomplete.close then autocomplete.close() end
-    elseif key == "left" or key == "right" or key == "up" or key == "down" or key == "home" or key == "end" then
+    elseif key == "left" or key == "right" or key == "up" or key == "down" or key == "home" or key == "end" or key == "pageup" or key == "pagedown" then
         if shift then
             if not tab.selStart then tab.selStart = { x = tab.cx, y = tab.cy } end
         else
@@ -791,6 +834,16 @@ function love.keypressed(key)
             tab.cx = 1
         elseif key == "end" then
             tab.cx = #line + 1
+        elseif key == "pageup" or key == "pagedown" then
+            local lineH = (codeFont and codeFont:getHeight() or 16) + 4
+            local pageStep = math.max(1, math.floor((love.graphics.getHeight() - 45 - 34) / lineH) - 2)
+            if key == "pageup" then
+                tab.cy = math.max(1, tab.cy - pageStep)
+            else
+                tab.cy = math.min(#tab.lines, tab.cy + pageStep)
+            end
+            sanitizeTab(tab)
+            tab.cx = snapUtf8(tab.lines[tab.cy], math.min(tab.cx, #(tab.lines[tab.cy] or "") + 1))
         end
 
         if shift then tab.selEnd = { x = tab.cx, y = tab.cy } end
@@ -864,7 +917,7 @@ local function drawPane(tab, offsetX, paneW, isFocused)
             end
 
             -- SEARCH HIGHLIGHTS (Immediate O(1) lookup for the current line only)
-            if search and (search.visible or search.ativo) and search.byRow then
+            if search and search.visible and search.byRow then
                 local rowMatches = search.byRow[i]
                 if rowMatches then
                     for _, m in ipairs(rowMatches) do
@@ -942,7 +995,7 @@ function love.draw()
         if search and search.draw then search.draw(codeFont) end
         if autocomplete and autocomplete.draw then autocomplete.draw(codeFont, activeTab, acX) end
         if tabbar and tabbar.draw then tabbar.draw(codeFont, tabs, currentIdx) end
-        if abyss and abyss.draw then abyss.draw(codeFont, activeTab, runner and runner.isRunningRojo, runner and runner.rojoPort) end
+        if statusbar and statusbar.draw then statusbar.draw(codeFont, activeTab, runner and runner.isRunningRojo, runner and runner.rojoPort) end
         if help and help.draw then help.draw(codeFont) end
         if Terminal and Terminal.draw then Terminal.draw() end
     end)

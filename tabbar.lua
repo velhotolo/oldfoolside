@@ -97,7 +97,7 @@ function tabbar.draw(font, tabs, activeIdx)
     local h = tabbar.height
     local w, needScroll, viewX, viewW, maxScroll = getScrollMetrics(font, tabs)
 
-    -- LightWave 3D Steel Tab Bar
+    -- Tab bar background and border
     love.graphics.setColor(0.21, 0.22, 0.25)
     love.graphics.rectangle("fill", 0, 0, w, h)
     love.graphics.setColor(0.46, 0.48, 0.53)

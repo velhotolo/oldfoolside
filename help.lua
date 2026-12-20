@@ -48,6 +48,7 @@ local rightSections = {
             { "Ctrl + A",        "Select all" },
             { "Ctrl + D",        "Duplicate line" },
             { "Home / End",      "Start / end of line" },
+            { "PageUp / PageDn", "Scroll page up / down" },
             { "Delete",          "Delete forward" },
             { "Shift + Arrows",  "Select text" },
             { "Mouse Drag",      "Select text" },

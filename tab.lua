@@ -1,5 +1,5 @@
 -- =========================================================================
--- TAB.LUA — Tab Buffer with Debounced Error Check (Lua / Luau / Kotlin)
+-- TAB.LUA - Tab Buffer with Debounced Error Check (Lua / Luau / Kotlin)
 -- =========================================================================
 local utf8 = require("utf8")
 local Formatter = require("formatter")
