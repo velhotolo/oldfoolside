@@ -1,8 +1,11 @@
 -- =========================================================================
 -- KOTLIN_WORKER.LUA - Background Kotlin Compiler & Runner Thread
 -- =========================================================================
+require("love.timer")
+local pipe = require("pipe")
+
 local job = ...
-local ch = love.thread.getChannel("kotlin_out")
+local ch = job.channel
 
 local function send(kind, text)
     ch:push({ type = kind, text = tostring(text or "") })
@@ -45,21 +48,42 @@ local function findBin(name, extraCandidates)
     return name
 end
 
-local function runCmd(cmd)
+-- Quotes a path for sh or cmd.exe
+local function q(s)
+    s = tostring(s or "")
+    if isWindows then return '"' .. s .. '"' end
+    return "'" .. s:gsub("'", "'\\''") .. "'"
+end
+
+-- Runs a command and collects its output. With live = true each line is also
+-- sent to the terminal as soon as it is printed.
+local function runCmd(cmd, live)
     local wrapped
     if isWindows then
-        wrapped = cmd .. " 2>&1 & echo __EXIT_CODE__:%ERRORLEVEL%"
+        wrapped = cmd .. " 2>&1 & call echo __EXIT_CODE__:%^errorlevel%"
     else
-        wrapped = cmd .. " 2>&1; echo __EXIT_CODE__:$?"
+        -- Own process group + pid file, so Shift+F5 can stop everything
+        wrapped = (job.setsid and "setsid -w " or "") ..
+            "sh -c " .. q("echo $$ > " .. q(job.pidFile) .. "\n" .. cmd .. "\n") ..
+            " 2>&1 </dev/null; echo __EXIT_CODE__:$?"
     end
 
-    local handle = io.popen(wrapped)
-    if not handle then
+    local nextLine = pipe.lines(wrapped)
+    if not nextLine then
         return false, "Failed to start process: " .. cmd
     end
 
-    local raw = handle:read("*a") or ""
-    handle:close()
+    local collected = {}
+    for line in nextLine do
+        collected[#collected + 1] = line
+        -- The exit marker is glued to the text when it ends without a newline
+        local text = line:gsub("__EXIT_CODE__:%-?%d+%s*$", "")
+        if live and (text ~= "" or line == "") then
+            while ch:getCount() > 1000 do love.timer.sleep(0.005) end
+            send("log", text)
+        end
+    end
+    local raw = table.concat(collected, "\n")
 
     local exitCode = raw:match("__EXIT_CODE__:(%d+)%s*$")
     local cleanOut = raw:gsub("__EXIT_CODE__:%d+%s*$", ""):gsub("%s+$", "")
@@ -94,8 +118,7 @@ if fileExists(projectDir .. "/build.gradle.kts") or fileExists(projectDir .. "/b
         gradleCmd = fileExists(projectDir .. "/gradlew") and "./gradlew run" or "gradle run"
     end
 
-    local ok, out = runCmd(string.format('cd "%s" && %s', projectDir, gradleCmd))
-    if out ~= "" then send("log", out) end
+    local ok, out = runCmd("cd " .. q(projectDir) .. " && " .. gradleCmd, true)
     if not ok then
         send("compile_error", out)
         send("done", "Gradle build/run failed.")
@@ -110,10 +133,8 @@ if targetFile and targetFile:match("%.kts$") then
     send("status", "Running Kotlin script: " .. targetFile .. " ...")
     send("log", "=== KOTLIN SCRIPT: " .. targetFile .. " ===")
 
-    local ok, out = runCmd(string.format('"%s" -script "%s"', kotlincBin, targetFile))
-    if out ~= "" then
-        send("log", out)
-    else
+    local ok, out = runCmd(q(kotlincBin) .. " -script " .. q(targetFile), true)
+    if out == "" then
         send("log", "[Script exited with no output]")
     end
 
@@ -130,10 +151,10 @@ end
 local sources = {}
 if #kotlinFiles > 0 then
     for _, f in ipairs(kotlinFiles) do
-        table.insert(sources, string.format('"%s"', f))
+        table.insert(sources, q(f))
     end
 elseif targetFile and targetFile ~= "" then
-    table.insert(sources, string.format('"%s"', targetFile))
+    table.insert(sources, q(targetFile))
 end
 
 if #sources == 0 then
@@ -148,7 +169,7 @@ local srcArgs = table.concat(sources, " ")
 send("status", "Compiling Kotlin...")
 send("log", "=== COMPILING KOTLIN ===")
 
-local compileCmd = string.format('"%s" %s -include-runtime -d "%s"', kotlincBin, srcArgs, jarPath)
+local compileCmd = q(kotlincBin) .. " " .. srcArgs .. " -include-runtime -d " .. q(jarPath)
 local okComp, compOut = runCmd(compileCmd)
 
 if compOut ~= "" then
@@ -165,12 +186,10 @@ end
 send("status", "Running Kotlin app...")
 send("log", "=== RUNNING APP ===")
 
-local okRun, runOut = runCmd(string.format('"%s" -jar "%s"', javaBin, jarPath))
+local okRun, runOut = runCmd(q(javaBin) .. " -jar " .. q(jarPath), true)
 pcall(os.remove, jarPath)
 
-if runOut ~= "" then
-    send("log", runOut)
-else
+if runOut == "" then
     send("log", "[Program exited with no output]")
 end
 

@@ -11,18 +11,25 @@ tab.__index = tab
 local INDENT_STR = "    "
 local INDENT_SIZE = #INDENT_STR
 
--- Static cache for the Luau binary to avoid calling command -v repeatedly
+local MAX_HISTORY = 300
+local TYPING_GROUP_TIME = 1.0 -- Letters typed within this time share one undo step
+
+-- Static cache for the Luau binary to avoid calling command -v repeatedly.
+-- Only checkers are accepted: plain "luau" would run the script on every pause.
 local luauBin = nil
 local luauChecked = false
 
 local function getLuauBin()
     if not luauChecked then
         luauChecked = true
-        local handle = io.popen("command -v luau-analyze 2>/dev/null || command -v luau 2>/dev/null")
+        local handle = io.popen("command -v luau-compile 2>/dev/null || command -v luau-analyze 2>/dev/null")
         if handle then
             local p = handle:read("*l")
             handle:close()
-            if p and p ~= "" then luauBin = p end
+            if p and p ~= "" then
+                luauBin = "'" .. p:gsub("'", "'\\''") .. "'"
+                if p:match("luau%-compile$") then luauBin = luauBin .. " --null" end
+            end
         end
     end
     return luauBin
@@ -83,6 +90,9 @@ function tab:new(name, lines, filepath)
         history           = {},
         histIdx           = 0,
         savedIdx          = 0,
+        rev               = 0,
+        eol               = "\n",
+        scrollX           = 0,
         scrollY           = 0,
         renaming          = false,
         renameBuffer      = "",
@@ -102,6 +112,11 @@ function tab:toggleMode()
         self.mode = "kotlin"
     else
         self.mode = "lua"
+    end
+    -- A tab that was never saved follows the language in its extension too
+    if not self.filepath then
+        local ext = (self.mode == "kotlin") and ".kt" or ("." .. self.mode)
+        self.name = self.name:gsub("%.[%w]+$", "") .. ext
     end
     self:checkErrors()
     return self.mode
@@ -151,13 +166,16 @@ function tab:confirmRename(projectDir)
     self.renaming = false
     self.renameBuffer = ""
 
-    if newName == "" or newName == self.name then return false end
+    if newName == "" or newName == self.name then return false, "Rename cancelled" end
+    if newName:find("[/\\]") then return false, "The name cannot contain slashes" end
 
     if self.filepath then
         local dir = self.filepath:match("^(.*[/\\])") or ""
         local newPath = dir .. newName
-        if fileExists(newPath) then return false end
-        if os.rename(self.filepath, newPath) then self.filepath = newPath end
+        if fileExists(newPath) then return false, newName .. " already exists in this folder" end
+        local ok, err = os.rename(self.filepath, newPath)
+        if not ok then return false, "Rename failed: " .. tostring(err) end
+        self.filepath = newPath
     end
 
     self.name = newName
@@ -173,12 +191,14 @@ function tab:confirmRename(projectDir)
 end
 
 function tab:checkErrors()
+    self.errorCheckPending = false
     local code = table.concat(self.lines, "\n")
 
     if self.mode == "lua" then
-        local _, err = compileChunk(code)
+        -- "#!/usr/bin/env lua" is valid in files, but not for loadstring
+        local _, err = compileChunk((code:gsub("^#", "--#", 1)), "=" .. self.name)
         if err then
-            self.errorLine = tonumber(string.match(err, ":(%d+):"))
+            self.errorLine = tonumber(string.match(err:sub(#self.name + 1), "^:(%d+):"))
             self.errorMsg = "[LUA SYNTAX ERROR] " .. err
         else
             self.errorLine = nil
@@ -197,10 +217,11 @@ function tab:checkErrors()
                 if check then check:close() end
                 os.remove(tmp)
 
-                local errLine = out:match(":(%d+):")
+                -- Format: path(line,col): SyntaxError: message
+                local errLine, errText = out:match("%((%d+),%d+%): SyntaxError: ([^\n]*)")
                 if errLine then
                     self.errorLine = tonumber(errLine)
-                    self.errorMsg = "[LUAU ERROR] Line " .. errLine .. ": " .. (out:match(":%d+:%s*(.-)\n") or out)
+                    self.errorMsg = "[LUAU ERROR] Line " .. errLine .. ": " .. errText
                 else
                     self.errorLine = nil
                     self.errorMsg = nil
@@ -237,11 +258,24 @@ function tab:delete()
     self:saveHistory()
 end
 
-function tab:saveHistory()
+-- group is "typing" when consecutive letters may share a single undo step
+function tab:saveHistory(group)
+    self.rev = self.rev + 1
+    local now = love.timer.getTime()
+    local top = self.history[self.histIdx]
+    if group and top and top.group == group and self.histIdx == #self.history
+        and self.histIdx ~= self.savedIdx and top.cy == self.cy
+        and self.cx > top.cx and self.cx - top.cx <= 4 and now - top.time < TYPING_GROUP_TIME then
+        top.lines, top.cx, top.time = cloneLines(self.lines), self.cx, now
+        return
+    end
+
     if self.savedIdx > self.histIdx then self.savedIdx = -1 end
     for i = #self.history, self.histIdx + 1, -1 do table.remove(self.history, i) end
-    table.insert(self.history, { lines = cloneLines(self.lines), cx = self.cx, cy = self.cy })
-    if #self.history > 64 then
+    table.insert(self.history, {
+        lines = cloneLines(self.lines), cx = self.cx, cy = self.cy, group = group, time = now
+    })
+    if #self.history > MAX_HISTORY then
         table.remove(self.history, 1)
         self.savedIdx = self.savedIdx - 1
     end
@@ -254,6 +288,7 @@ function tab:undo()
     local state = self.history[self.histIdx]
     self.lines = cloneLines(state.lines)
     self.cx, self.cy = state.cx, state.cy
+    self.rev = self.rev + 1
     self:clearSelection()
     self:requestErrorCheck()
 end
@@ -264,6 +299,7 @@ function tab:redo()
     local state = self.history[self.histIdx]
     self.lines = cloneLines(state.lines)
     self.cx, self.cy = state.cx, state.cy
+    self.rev = self.rev + 1
     self:clearSelection()
     self:requestErrorCheck()
 end
@@ -277,8 +313,23 @@ function tab:clearSelection()
     self.selEnd = nil
 end
 
+-- True when the current line sits where the block body goes, so a closing
+-- keyword typed there should step back one level
+local function isAtBodyIndent(self, spaces)
+    for i = self.cy - 1, 1, -1 do
+        local prev = self.lines[i]
+        if prev:match("%S") then
+            local prevIndent = #prev:match("^ *")
+            local expected = prevIndent + (self:opensBlock(prev) and INDENT_SIZE or 0)
+            return spaces >= expected
+        end
+    end
+    return true
+end
+
 function tab:insertText(text)
     self:deleteSelection()
+    self:clearSelection()
     local before                 = string.sub(self.lines[self.cy], 1, self.cx - 1)
     local after                  = string.sub(self.lines[self.cy], self.cx)
     local newLine                = before .. text .. after
@@ -287,14 +338,16 @@ function tab:insertText(text)
 
     local leadingSpaces, keyword = newLine:match("^( +)(%S+)$")
     if leadingSpaces and #leadingSpaces >= INDENT_SIZE then
-        if keyword == "end" or keyword == "else" or keyword == "until" or keyword == "}" then
+        local closes = keyword == "}" or (self.mode ~= "kotlin"
+            and (keyword == "end" or keyword == "else" or keyword == "until"))
+        if closes and isAtBodyIndent(self, #leadingSpaces) then
             self.lines[self.cy] = string.sub(newLine, INDENT_SIZE + 1)
             self.cx = math.max(1, self.cx - INDENT_SIZE)
         end
     end
 
     self:requestErrorCheck()
-    self:saveHistory()
+    self:saveHistory((text:match("^[%w_]$") or text:byte() >= 128) and "typing" or nil)
 end
 
 function tab:backspace()
@@ -303,10 +356,15 @@ function tab:backspace()
         self:saveHistory()
         return
     end
+    self:clearSelection()
 
     if self.cx > 1 then
         local line          = self.lines[self.cy]
         local prevCx        = utf8.offset(line, -1, self.cx) or 1
+        if line:sub(1, self.cx - 1):match("^ +$") then
+            -- Inside the indentation: go back to the previous 4-space stop
+            prevCx = self.cx - ((self.cx - 2) % INDENT_SIZE + 1)
+        end
         self.lines[self.cy] = string.sub(line, 1, prevCx - 1) .. string.sub(line, self.cx)
         self.cx             = prevCx
     elseif self.cy > 1 then
@@ -321,27 +379,25 @@ function tab:backspace()
     self:saveHistory()
 end
 
+-- Does this line end by opening a block (so the next one goes in one level)?
+function tab:opensBlock(line)
+    local clean = stripInlineComment(line, self.mode)
+    if clean:match("[{%(]%s*$") then return true end
+    if self.mode == "kotlin" then return false end
+    return (clean:match("%f[%w_]then%s*$")
+        or clean:match("%f[%w_]do%s*$")
+        or clean:match("%f[%w_]else%s*$")
+        or clean:match("%f[%w_]repeat%s*$")
+        or clean:match("function%s*[%w_%.%:]*%s*%b()%s*$")) ~= nil
+end
+
 function tab:newLine()
     self:deleteSelection()
+    self:clearSelection()
     local before      = string.sub(self.lines[self.cy], 1, self.cx - 1)
     local after       = string.sub(self.lines[self.cy], self.cx)
     local indent      = string.match(before, "^%s*") or ""
-    local cleanBefore = stripInlineComment(before, self.mode)
-
-    local opensBlock
-    if self.mode == "kotlin" then
-        opensBlock = string.match(cleanBefore, "{%s*$") or string.match(cleanBefore, "%(%s*$")
-    else
-        opensBlock =
-            string.match(cleanBefore, "%f[%w_]then%s*$") or
-            string.match(cleanBefore, "%f[%w_]do%s*$") or
-            string.match(cleanBefore, "%f[%w_]else%s*$") or
-            string.match(cleanBefore, "%f[%w_]repeat%s*$") or
-            string.match(cleanBefore, "function%s*[%w_%.%:]*%s*%b()%s*$") or
-            string.match(cleanBefore, "{%s*$")
-    end
-
-    if opensBlock then indent = indent .. INDENT_STR end
+    if self:opensBlock(before) then indent = indent .. INDENT_STR end
 
     self.lines[self.cy] = before
     table.insert(self.lines, self.cy + 1, indent .. after)
@@ -351,14 +407,31 @@ function tab:newLine()
     self:saveHistory()
 end
 
-function tab:indent()
+-- Lines touched by the selection; one that ends at column 1 leaves that line out
+function tab:selectedRows()
     local s, e = self:getSelectionRange()
-    if s then
-        for i = s.y, e.y do self.lines[i] = INDENT_STR .. self.lines[i] end
-        self.selStart.x = self.selStart.x + INDENT_SIZE
-        self.selEnd.x   = self.selEnd.x + INDENT_SIZE
-        self.cx         = self.cx + INDENT_SIZE
+    if not s then return self.cy, self.cy end
+    return s.y, (e.x == 1 and e.y > s.y) and e.y - 1 or e.y
+end
+
+-- Shifts the cursor and selection columns that sit on a given row
+function tab:shiftColumns(row, delta)
+    if self.selStart and self.selStart.y == row then self.selStart.x = math.max(1, self.selStart.x + delta) end
+    if self.selEnd and self.selEnd.y == row then self.selEnd.x = math.max(1, self.selEnd.x + delta) end
+    if self.cy == row then self.cx = math.max(1, self.cx + delta) end
+end
+
+function tab:indent()
+    if self:hasSelection() then
+        local first, last = self:selectedRows()
+        for i = first, last do
+            if self.lines[i] ~= "" then
+                self.lines[i] = INDENT_STR .. self.lines[i]
+                self:shiftColumns(i, INDENT_SIZE)
+            end
+        end
     else
+        self:clearSelection()
         local before        = string.sub(self.lines[self.cy], 1, self.cx - 1)
         local after         = string.sub(self.lines[self.cy], self.cx)
         self.lines[self.cy] = before .. INDENT_STR .. after
@@ -369,9 +442,7 @@ function tab:indent()
 end
 
 function tab:unindent()
-    local s, e      = self:getSelectionRange()
-    local startLine = s and s.y or self.cy
-    local endLine   = e and e.y or self.cy
+    local startLine, endLine = self:selectedRows()
 
     for i = startLine, endLine do
         local line = self.lines[i]
@@ -386,19 +457,72 @@ function tab:unindent()
             self.lines[i] = string.sub(line, 2)
         end
 
-        if removed > 0 then
-            if s and i == self.selStart.y then self.selStart.x = math.max(1, self.selStart.x - removed) end
-            if e and i == self.selEnd.y then self.selEnd.x = math.max(1, self.selEnd.x - removed) end
-            if i == self.cy then self.cx = math.max(1, self.cx - removed) end
+        if removed > 0 then self:shiftColumns(i, -removed) end
+    end
+    self:requestErrorCheck()
+    self:saveHistory()
+end
+
+-- Comments or uncomments the current line or the selected ones
+function tab:toggleComment()
+    local first, last = self:selectedRows()
+    local mark = (self.mode == "kotlin") and "//" or "--"
+    local minIndent, allCommented = math.huge, true
+    for i = first, last do
+        local indent, rest = self.lines[i]:match("^(%s*)(.*)$")
+        if rest ~= "" then
+            minIndent = math.min(minIndent, #indent)
+            if rest:sub(1, 2) ~= mark then allCommented = false end
+        end
+    end
+    if minIndent == math.huge then return end
+
+    for i = first, last do
+        local line = self.lines[i]
+        if line:match("%S") then
+            if allCommented then
+                local indent, rest = line:match("^(%s*)(.*)$")
+                self.lines[i] = indent .. rest:sub(3):gsub("^ ", "", 1)
+            else
+                self.lines[i] = line:sub(1, minIndent) .. mark .. " " .. line:sub(minIndent + 1)
+            end
+            self:shiftColumns(i, #self.lines[i] - #line)
         end
     end
     self:requestErrorCheck()
     self:saveHistory()
 end
 
+-- Selects the word around the cursor (double click)
+function tab:selectWord()
+    local line = self.lines[self.cy]
+    local function isWord(i) return i >= 1 and i <= #line and line:sub(i, i):match("[%w_\128-\255]") end
+    local a, b = self.cx, self.cx
+    while isWord(a - 1) do a = a - 1 end
+    while isWord(b) do b = b + 1 end
+    if a == b then return end
+    self.selStart, self.selEnd = { x = a, y = self.cy }, { x = b, y = self.cy }
+    self.cx = b
+end
+
+-- Syntax state (open long string/comment) at the start of every line
+function tab:getLineStates(syntax)
+    if self.statesRev ~= self.rev or self.statesMode ~= self.mode then
+        self.states = syntax.computeStates(self.lines, self.mode)
+        self.statesRev, self.statesMode = self.rev, self.mode
+    end
+    return self.states
+end
+
 function tab:save(projectDir, shouldFormat)
     local path = self.filepath or ((projectDir or ".") .. "/" .. self.name)
-    if shouldFormat and path and path:match("%.lua$") and type(self.lines) == "table" then
+    -- A tab that never touched the disk must not replace someone else's file
+    if not self.filepath and fileExists(path) then
+        return false, path .. " already exists. Rename this tab first (Ctrl+R)"
+    end
+
+    if shouldFormat and self.mode == "lua" and path:match("%.lua$") then
+        local before = table.concat(self.lines, "\n")
         self.lines = Formatter.formatLines(self.lines)
         -- Ensure the cursor stays within line bounds after stripping spaces
         self.cy = math.max(1, math.min(self.cy or 1, #self.lines))
@@ -406,17 +530,21 @@ function tab:save(projectDir, shouldFormat)
             self.cx = math.min(self.cx, #self.lines[self.cy] + 1)
         end
         self:clearSelection()
+        if table.concat(self.lines, "\n") ~= before then
+            self:requestErrorCheck()
+            self:saveHistory()
+        end
     end
 
-    local file = io.open(path, "w")
-    if file then
-        file:write(table.concat(self.lines, "\n"))
-        file:close()
-        self.filepath = path
-        self.savedIdx = self.histIdx
-        return true, path
-    end
-    return false, path
+    local file, err = io.open(path, "wb")
+    if not file then return false, err or path end
+    local ok, writeErr = file:write(table.concat(self.lines, self.eol))
+    local closed, closeErr = file:close()
+    if not ok or not closed then return false, writeErr or closeErr or path end
+
+    self.filepath = path
+    self.savedIdx = self.histIdx
+    return true, path
 end
 
 function tab:scroll(delta)

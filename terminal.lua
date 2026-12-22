@@ -2,6 +2,8 @@
 -- TERMINAL.LUA - Integrated Command Shell Overlay with Working Directory
 -- =========================================================================
 local utf8 = require("utf8")
+local jobs = require("jobs")
+local mods = require("mods")
 
 local isWindows = package.config:sub(1, 1) == "\\"
 
@@ -38,15 +40,20 @@ local function resolveDir(dir)
 end
 
 local initialCwd = resolveDir(".") or "."
+local WELCOME = "Old Fool's Terminal - Type a command (e.g. ls -la) | [F3] Close"
 
 local Terminal = {
     isOpen       = false,
+    focused      = false, -- when false the panel stays visible and keys go to the editor
     input        = "",
     cwd          = initialCwd,
-    history      = { "Old Fool's Terminal - Type a command (e.g. ls -la) | [F3] Close" },
+    history      = { WELCOME },
     cmdHistory   = {},
     cmdHistIdx   = 0,
-    maxLines     = 11,
+    maxLines     = 2000,
+    scroll       = 0,     -- lines scrolled up from the newest one
+    job          = nil,   -- command running in the background
+    rows         = {},    -- what each screen row shows, for clicks
 }
 
 -- Extracts and resolves the parent directory of a saved file path
@@ -72,103 +79,145 @@ function Terminal.setWorkingDir(dir)
     return false
 end
 
--- Splits text by newline and appends lines to the circular output buffer
-local function addLine(text)
-    text = tostring(text or ""):gsub("\r", "")
-    for line in (text .. "\n"):gmatch("(.-)\n") do
-        table.insert(Terminal.history, line)
+-- Drops bytes the font cannot print and terminal colour codes
+local function cleanLine(line)
+    line = line:gsub("\27%[[%d;?]*%a", ""):gsub("[%z\1-\8\11-\31\127]", "")
+    while true do
+        local len, bad = utf8.len(line)
+        if len then return line end
+        line = line:sub(1, bad - 1) .. "?" .. line:sub(bad + 1)
     end
-    while #Terminal.history > Terminal.maxLines do
-        table.remove(Terminal.history, 1)
+end
+
+-- Splits text by newline and appends lines to the output buffer
+local function addLine(text)
+    text = tostring(text or ""):gsub("\r\n", "\n"):gsub("\r", "\n")
+    for line in (text .. "\n"):gmatch("(.-)\n") do
+        table.insert(Terminal.history, cleanLine(line))
+        if Terminal.scroll > 0 then Terminal.scroll = Terminal.scroll + 1 end
+    end
+    -- Trim in blocks: removing one by one from the front would be slow
+    if #Terminal.history > Terminal.maxLines + 500 then
+        local kept = {}
+        for i = #Terminal.history - Terminal.maxLines + 1, #Terminal.history do
+            kept[#kept + 1] = Terminal.history[i]
+        end
+        Terminal.history = kept
     end
 end
 
 Terminal.addLine = addLine
 
--- Opens the terminal overlay and optionally sets its working directory
-function Terminal.open(dir)
+-- Opens the terminal overlay and optionally sets its working directory.
+-- focus = false keeps the keyboard in the editor.
+function Terminal.open(dir, focus)
     if dir and dir ~= "" then
         Terminal.setWorkingDir(dir)
     end
     Terminal.isOpen = true
+    Terminal.focused = (focus ~= false)
+    Terminal.scroll = 0
 end
 
 -- Toggles terminal visibility; syncs working directory when opening
 function Terminal.toggle(dir)
-    if not Terminal.isOpen and dir and dir ~= "" then
-        Terminal.setWorkingDir(dir)
+    if Terminal.isOpen then
+        Terminal.isOpen, Terminal.focused = false, false
+    else
+        Terminal.open(dir)
     end
-    Terminal.isOpen = not Terminal.isOpen
 end
 
--- Executes a shell command inside Terminal.cwd and captures stdout/stderr
-function Terminal.execute(cmd)
-    cmd = tostring(cmd or ""):match("^%s*(.-)%s*$")
-    if cmd == "" then return end
+function Terminal.isRunning()
+    return Terminal.job ~= nil and Terminal.job.running
+end
 
-    table.insert(Terminal.cmdHistory, cmd)
-    if #Terminal.cmdHistory > 50 then
-        table.remove(Terminal.cmdHistory, 1)
+function Terminal.stop()
+    if not Terminal.isRunning() then return false end
+    jobs.stop(Terminal.job)
+    return true
+end
+
+local function changeDirectory(cmd, cwd)
+    local cdCmd
+    if isWindows then
+        cdCmd = "cd /d " .. quotePath(cwd) .. " && " .. cmd .. " 2>&1 && cd"
+    else
+        cdCmd = "cd " .. quotePath(cwd) .. " && " .. cmd .. " && pwd"
     end
-    Terminal.cmdHistIdx = #Terminal.cmdHistory + 1
+    local ok, handle = pcall(io.popen, cdCmd .. " 2>&1")
+    local output = ""
+    if ok and handle then
+        output = (handle:read("*a") or ""):gsub("\r", ""):gsub("%s+$", "")
+        handle:close()
+    end
+    local verified = output ~= "" and resolveDir(output:match("([^\n]+)$"))
+    if verified then
+        Terminal.cwd = verified
+        addLine(verified)
+    else
+        addLine(output ~= "" and output or "[ERROR: Failed to change directory]")
+    end
+end
 
-    addLine("> " .. cmd)
+-- Runs a shell command in the background inside Terminal.cwd.
+-- opts (optional): label shown instead of the command, onLine, onDone
+function Terminal.execute(cmd, opts)
+    opts = opts or {}
+    cmd = tostring(cmd or ""):match("^%s*(.-)%s*$")
+    if cmd == "" then return true end
+
+    if Terminal.isRunning() then
+        addLine("[A command is still running. Ctrl+C stops it]")
+        return false
+    end
+
+    Terminal.scroll = 0
+    if opts.label then
+        addLine(opts.label)
+    else
+        table.insert(Terminal.cmdHistory, cmd)
+        if #Terminal.cmdHistory > 50 then
+            table.remove(Terminal.cmdHistory, 1)
+        end
+        Terminal.cmdHistIdx = #Terminal.cmdHistory + 1
+        addLine("> " .. cmd)
+    end
 
     if cmd == "clear" or cmd == "cls" then
         Terminal.history = {}
-        return
+        return true
     end
 
     local cwd = Terminal.cwd or initialCwd
 
-    -- Handle directory changes so Terminal.cwd persists across commands
-    if cmd == "cd" or cmd:match("^cd%s+") then
-        local cdCmd
-        if isWindows then
-            cdCmd = "cd /d " .. quotePath(cwd) .. " && " .. cmd .. " 2>&1 && cd"
-        else
-            cdCmd = "cd " .. quotePath(cwd) .. " && " .. cmd .. " && pwd"
-        end
-        local ok, handle = pcall(io.popen, cdCmd .. " 2>&1")
-        if ok and handle then
-            local output = (handle:read("*a") or ""):gsub("\r", ""):gsub("%s+$", "")
-            handle:close()
-            local lastLine = output:match("([^\n]+)$") or ""
-            local verified = resolveDir(lastLine)
-            if verified then
-                Terminal.cwd = verified
-                addLine(verified)
-            elseif output ~= "" then
-                addLine(output)
-            else
-                addLine("[ERROR: Failed to change directory]")
+    -- Handle plain directory changes so Terminal.cwd persists across commands
+    if (cmd == "cd" or cmd:match("^cd%s+")) and not cmd:find("[;&|\n]") then
+        changeDirectory(cmd, cwd)
+        return true
+    end
+
+    local hadOutput = false
+    Terminal.job = jobs.start({
+        cmd = cmd,
+        cwd = cwd,
+        onLine = function(line)
+            hadOutput = true
+            addLine(line)
+            if opts.onLine then opts.onLine(line) end
+        end,
+        onDone = function(code, stopped)
+            if stopped then
+                addLine("[Stopped]")
+            elseif code ~= 0 then
+                addLine("[Exit code " .. code .. "]")
+            elseif not hadOutput then
+                addLine("[OK]")
             end
-        else
-            addLine("[ERROR: Failed to change directory]")
-        end
-        return
-    end
-
-    -- Execute the command inside Terminal.cwd and capture both stdout and stderr
-    local fullCmd
-    if isWindows then
-        fullCmd = "cd /d " .. quotePath(cwd) .. " && (" .. cmd .. ") 2>&1"
-    else
-        fullCmd = "cd " .. quotePath(cwd) .. " && { " .. cmd .. "; } 2>&1"
-    end
-
-    local ok, handle = pcall(io.popen, fullCmd)
-    if ok and handle then
-        local output = handle:read("*a")
-        handle:close()
-        if output and output ~= "" then
-            addLine(output:gsub("%s+$", ""))
-        else
-            addLine("[OK]")
-        end
-    else
-        addLine("[ERROR: Command execution failed]")
-    end
+            if opts.onDone then opts.onDone(code, stopped) end
+        end,
+    })
+    return true
 end
 
 -- Handles keyboard input when the terminal overlay is open
@@ -177,13 +226,31 @@ function Terminal.keypressed(key, activeDir)
         Terminal.toggle(activeDir)
         return true
     end
-    if not Terminal.isOpen then return false end
+    if not (Terminal.isOpen and Terminal.focused) then return false end
+
+    if key:match("^f%d+$") then return false end -- F5, F7... keep working
+
+    if mods.ctrl() then
+        if key == "c" then
+            if not Terminal.stop() then Terminal.input = "" end
+        elseif key == "l" then
+            Terminal.history, Terminal.scroll = {}, 0
+        elseif key == "v" then
+            Terminal.textinput((love.system.getClipboardText():gsub("[\r\n]+", " ")))
+        else
+            return key ~= "s" -- saving still works from here
+        end
+        return true
+    end
 
     if key == "escape" then
-        Terminal.isOpen = false
+        Terminal.isOpen, Terminal.focused = false, false
+    elseif key == "pageup" then
+        Terminal.wheelmoved(3)
+    elseif key == "pagedown" then
+        Terminal.wheelmoved(-3)
     elseif key == "return" or key == "kpenter" then
-        Terminal.execute(Terminal.input)
-        Terminal.input = ""
+        if Terminal.execute(Terminal.input) then Terminal.input = "" end
     elseif key == "backspace" then
         local offset = utf8.offset(Terminal.input, -1)
         if offset then
@@ -207,7 +274,7 @@ end
 
 -- Captures typed characters when the terminal overlay is open
 function Terminal.textinput(t)
-    if not Terminal.isOpen then return false end
+    if not (Terminal.isOpen and Terminal.focused) then return false end
     Terminal.input = Terminal.input .. tostring(t or "")
     return true
 end
@@ -220,19 +287,78 @@ local function formatDisplayPath(path, font, maxW)
     end
     local truncated = path
     while #truncated > 4 and font:getWidth("..." .. truncated) > maxW do
-        truncated = truncated:sub(2)
+        truncated = truncated:sub(utf8.offset(truncated, 2) or 2)
     end
     return "..." .. truncated
 end
 
--- Renders the terminal panel, working directory indicator, output log, and prompt
-function Terminal.draw()
-    if not Terminal.isOpen then return end
-
+-- Panel position and size on the current window
+local function getPanel()
     local w, h = love.graphics.getDimensions()
-    local tw, th = math.min(760, w - 40), 282
-    local tx, ty = math.floor((w - tw) / 2), h - th - 40
-    local font = love.graphics.getFont()
+    local tw, th = math.min(760, w - 40), math.min(282, h - 90)
+    return math.floor((w - tw) / 2), h - th - 40, tw, th
+end
+
+-- Vertical space the panel takes from the editor, counted above the status bar
+function Terminal.getCoveredHeight()
+    if not Terminal.isOpen then return 0 end
+    local _, _, _, th = getPanel()
+    return th + 6
+end
+
+function Terminal.contains(mx, my)
+    if not Terminal.isOpen then return false end
+    local tx, ty, tw, th = getPanel()
+    return mx >= tx and mx <= tx + tw and my >= ty and my <= ty + th
+end
+
+-- "main.lua:12: message" -> file, 12, message
+function Terminal.parseLocation(line)
+    local file, row, msg = line:match("([^%s:\"'%(%)%[%]]+%.%a+):(%d+):?%s*(.*)")
+    if file then return file, tonumber(row), msg end
+end
+
+-- Which open tab an error line talks about. Several folders may have a
+-- main.lua, so the full path decides; the bare name is only a last resort for
+-- paths that Lua shortened ("...folder/main.lua").
+function Terminal.findTab(tabs, file)
+    local full = file:gsub("^%./", "")
+    if not full:match("^/") then full = Terminal.cwd:gsub("/$", "") .. "/" .. full end
+    for i, tab in ipairs(tabs) do
+        if tab.filepath == full then return i, full end
+    end
+    if file:match("^%.%.%.") then
+        local baseName = file:match("([^/\\]+)$")
+        for i, tab in ipairs(tabs) do
+            if tab.name == baseName then return i, full end
+        end
+    end
+    return nil, full
+end
+
+function Terminal.wheelmoved(dy)
+    Terminal.scroll = math.max(0, math.min(#Terminal.history - 1, Terminal.scroll + dy * 3))
+end
+
+-- Focuses the panel; returns a file and a line when an error line was clicked
+function Terminal.mousepressed(mx, my)
+    Terminal.focused = true
+    for _, row in ipairs(Terminal.rows) do
+        if my >= row.y and my < row.y + row.h then
+            return Terminal.parseLocation(row.text)
+        end
+    end
+end
+
+-- Renders the terminal panel, working directory indicator, output log, and prompt
+function Terminal.draw(font, uiFont)
+    if not Terminal.isOpen then return end
+    font = font or love.graphics.getFont()
+    uiFont = uiFont or font
+
+    local tx, ty, tw, th = getPanel()
+    local lineH = font:getHeight()
+    local outY, outH = ty + 50, th - 84
 
     -- Beveled terminal panel
     love.graphics.setColor(0.24, 0.25, 0.28, 0.98)
@@ -245,31 +371,80 @@ function Terminal.draw()
     love.graphics.setColor(0.10, 0.11, 0.13)
     love.graphics.line(tx, ty + th, tx + tw, ty + th)
     love.graphics.line(tx + tw, ty, tx + tw, ty + th)
-    love.graphics.setColor(0.92, 0.68, 0.18)
+    if Terminal.focused then
+        love.graphics.setColor(0.92, 0.68, 0.18)
+    else
+        love.graphics.setColor(0.46, 0.48, 0.53)
+    end
     love.graphics.rectangle("line", tx, ty, tw, th)
 
     -- Header bar
+    love.graphics.setFont(uiFont)
     love.graphics.setColor(0.92, 0.68, 0.18)
     love.graphics.print("TERMINAL [F3: Hide | F7: Run .lua | 'clear': Wipe]", tx + 12, ty + 6)
+    if Terminal.isRunning() then
+        love.graphics.setColor(0.35, 0.96, 0.58)
+        love.graphics.printf("RUNNING - Ctrl+C", tx, ty + 6, tw - 12, "right")
+    end
 
     -- Working directory line
-    local dirDisplay = formatDisplayPath(Terminal.cwd, font, tw - 70)
+    local dirDisplay = formatDisplayPath(Terminal.cwd, uiFont, tw - 70)
     love.graphics.setColor(0.62, 0.74, 0.86)
     love.graphics.print("Dir: " .. dirDisplay, tx + 12, ty + 26)
 
-    -- Output buffer clipped inside the terminal interior
-    love.graphics.setScissor(tx + 8, ty + 50, tw - 16, th - 82)
-    love.graphics.setColor(0.82, 0.88, 0.85)
-    for i, line in ipairs(Terminal.history) do
-        love.graphics.print(line, tx + 14, ty + 52 + (i - 1) * 16)
+    love.graphics.setFont(font)
+
+    -- Output: wrapped, drawn from the newest line up until the panel is full
+    Terminal.scroll = math.max(0, math.min(Terminal.scroll, #Terminal.history - 1))
+    local first = #Terminal.history - Terminal.scroll
+    local blocks, used = {}, 0
+    for i = first, 1, -1 do
+        if used >= outH then break end
+        local line = Terminal.history[i]
+        local _, wrapped = font:getWrap(line, tw - 30)
+        if #wrapped == 0 then wrapped = { "" } end
+        blocks[#blocks + 1] = { text = line, wrapped = wrapped }
+        used = used + #wrapped * lineH
+    end
+
+    love.graphics.setScissor(tx + 8, outY, tw - 16, outH)
+    Terminal.rows = {}
+    local y = (used > outH) and (outY + outH - used) or (outY + 2)
+    for i = #blocks, 1, -1 do
+        local block = blocks[i]
+        if block.text:match("^> ") or block.text:match("^=== ") then
+            love.graphics.setColor(1.0, 0.85, 0.35)
+        elseif Terminal.parseLocation(block.text) then
+            love.graphics.setColor(1.0, 0.55, 0.50)
+        else
+            love.graphics.setColor(0.82, 0.88, 0.85)
+        end
+        for _, piece in ipairs(block.wrapped) do
+            love.graphics.print(piece, tx + 14, y)
+            if y >= outY - lineH / 2 and y < outY + outH then
+                Terminal.rows[#Terminal.rows + 1] = { y = y, h = lineH, text = block.text }
+            end
+            y = y + lineH
+        end
+    end
+    if Terminal.scroll > 0 then
+        local label = "+" .. Terminal.scroll .. " below"
+        love.graphics.setColor(0.92, 0.68, 0.18)
+        love.graphics.printf(label, tx, outY + outH - lineH, tw - 16, "right")
     end
     love.graphics.setScissor()
 
-    -- Command prompt with blinking cursor
+    -- Command prompt with blinking cursor; long commands show their end
     love.graphics.setScissor(tx + 8, ty + th - 30, tw - 16, 26)
-    local cursor = (math.floor(love.timer.getTime() * 2) % 2 == 0) and "_" or ""
-    love.graphics.setColor(1.0, 0.85, 0.35)
-    love.graphics.print("$ " .. Terminal.input .. cursor, tx + 14, ty + th - 26)
+    local blink = Terminal.focused and math.floor(love.timer.getTime() * 2) % 2 == 0
+    local prompt = "$ " .. Terminal.input
+    local overflow = math.max(0, font:getWidth(prompt .. "_") - (tw - 28))
+    if Terminal.focused then
+        love.graphics.setColor(1.0, 0.85, 0.35)
+    else
+        love.graphics.setColor(0.55, 0.58, 0.65)
+    end
+    love.graphics.print(prompt .. (blink and "_" or ""), tx + 14 - overflow, ty + th - 26)
     love.graphics.setScissor()
 
     love.graphics.setColor(1, 1, 1, 1)

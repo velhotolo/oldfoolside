@@ -94,6 +94,14 @@ end
 function tabbar.draw(font, tabs, activeIdx)
     if not tabs or type(tabs) ~= "table" then return end
 
+    -- Bring the active tab into view when it changes, but not on every frame,
+    -- so the user can still scroll the bar freely
+    local active = tabs[activeIdx]
+    if active ~= tabbar.lastActive or #tabs ~= tabbar.lastCount then
+        tabbar.lastActive, tabbar.lastCount = active, #tabs
+        tabbar.ensureVisible(font, tabs, activeIdx)
+    end
+
     local h = tabbar.height
     local w, needScroll, viewX, viewW, maxScroll = getScrollMetrics(font, tabs)
 

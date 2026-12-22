@@ -1,29 +1,29 @@
 -- =========================================================================
 -- RUNNER.LUA - Multi-language runner (LOVE2D, Kotlin, and Rojo live-sync)
 -- =========================================================================
+local jobs = require("jobs")
+local sq = jobs.quote
+
 local runner = {
     kotlinThread = nil,
+    kotlinPidFile = nil,
     isRunningKotlin = false,
 
-    rojoThread = nil,
+    gameJob = nil, -- LOVE project started with F5
+
+    rojoJob = nil,
     isRunningRojo = false,
     rojoProjectDir = nil,
     rojoPort = 34872,
-    rojoPidFile = "/tmp/oldfool_rojo_" .. tostring(os.time()) .. ".pid",
 }
 
-local kotlinChannel = love.thread.getChannel("kotlin_out")
-local rojoChannel   = love.thread.getChannel("rojo_out")
+local kotlinChannel = nil -- a new one per build, so old messages never mix in
 
 local function fileExists(path)
     if not path or path == "" then return false end
     local f = io.open(path, "r")
     if f then f:close(); return true end
     return false
-end
-
-local function sq(s)
-    return "'" .. tostring(s or ""):gsub("'", "'\\''") .. "'"
 end
 
 local function isKotlinTab(tab)
@@ -89,27 +89,14 @@ function runner.findRojoProjectRoot(filepath)
 end
 
 -- Stops any managed rojo serve process cleanly
-function runner.stopRojo(Terminal, statusbar)
-    local wasRunning = runner.isRunningRojo
-    if runner.rojoPidFile and fileExists(runner.rojoPidFile) then
-        local f = io.open(runner.rojoPidFile, "r")
-        if f then
-            local pid = (f:read("*l") or ""):match("^(%d+)")
-            f:close()
-            if pid then
-                os.execute("kill " .. pid .. " 2>/dev/null")
-            end
-        end
-        pcall(os.remove, runner.rojoPidFile)
-    end
+function runner.stopRojo(Terminal)
+    if not runner.isRunningRojo then return false, "Rojo is not running." end
+    jobs.stop(runner.rojoJob)
+    runner.rojoJob = nil
     runner.isRunningRojo = false
     runner.rojoProjectDir = nil
-    if wasRunning then
-        if Terminal and Terminal.addLine then Terminal.addLine("[ROJO] Stopped live-sync server.") end
-        if statusbar and statusbar.set then statusbar.set("Rojo live-sync stopped.", false) end
-        return true, "Rojo live-sync stopped."
-    end
-    return false, "Rojo is not running."
+    if Terminal then Terminal.addLine("[ROJO] Stopped live-sync server.") end
+    return true, "Rojo live-sync stopped."
 end
 
 -- Starts rojo serve for a Roblox project root
@@ -123,37 +110,112 @@ function runner.startRojo(rojoRoot, Terminal, statusbar)
         if runner.rojoProjectDir == rojoRoot then
             return true, "Synced to Roblox Studio (Rojo :" .. runner.rojoPort .. ")"
         end
-        runner.stopRojo(Terminal, nil)
+        runner.stopRojo(Terminal)
     end
 
-    rojoChannel:clear()
-    runner.rojoPidFile = "/tmp/oldfool_rojo_" .. tostring(os.time()) .. "_" .. tostring(math.random(1000, 9999)) .. ".pid"
     runner.rojoProjectDir = rojoRoot
     runner.isRunningRojo = true
+    Terminal.addLine("=== ROJO LIVE-SYNC (" .. rojoRoot .. ") ===")
 
-    if Terminal and Terminal.addLine then
-        Terminal.addLine("[F5] Starting Rojo in: " .. rojoRoot)
-    end
-
-    runner.rojoThread = love.thread.newThread("rojo_worker.lua")
-    runner.rojoThread:start({
-        rojoBin    = rojoBin,
-        projectDir = rojoRoot,
-        port       = runner.rojoPort,
-        pidFile    = runner.rojoPidFile,
+    local job
+    job = jobs.start({
+        cwd = rojoRoot,
+        cmd = sq(rojoBin) .. " serve " .. sq(rojoRoot) .. " --address 127.0.0.1 --port " .. runner.rojoPort,
+        onLine = function(line)
+            if line == "" then return end
+            Terminal.addLine("[rojo] " .. line)
+            local low = line:lower()
+            if low:find("error") or low:find("failed") or low:find("address already in use") then
+                statusbar.set("Rojo: " .. line, true)
+            end
+        end,
+        onDone = function(code, stopped)
+            if runner.rojoJob ~= job then return end -- replaced by a newer server
+            runner.rojoJob = nil
+            runner.isRunningRojo = false
+            runner.rojoProjectDir = nil
+            if not stopped then
+                statusbar.set("Rojo closed (exit code " .. code .. "). Check Terminal (F3).", code ~= 0)
+            end
+        end,
     })
+    runner.rojoJob = job
 
     return true, "Rojo LIVE (127.0.0.1:" .. runner.rojoPort .. ") - Connect in Roblox Studio!"
 end
 
+local NO_DIALOG = "__NO_DIALOG__"
+
+-- Opens the system file dialog without freezing the window
+function runner.pickPath(kind, title, statusbar, onPick)
+    if runner.dialogOpen then return end
+    runner.dialogOpen = true
+    local zenity = "zenity --file-selection " .. (kind == "dir" and "--directory " or "") .. "--title=" .. sq(title)
+    local kdialog = "kdialog " .. (kind == "dir" and "--getexistingdirectory" or "--getopenfilename") .. ' "$HOME"'
+    local picked
+    jobs.start({
+        cmd = "if command -v zenity >/dev/null 2>&1; then " .. zenity .. " 2>/dev/null; " ..
+            "elif command -v kdialog >/dev/null 2>&1; then " .. kdialog .. " 2>/dev/null; " ..
+            "else echo " .. NO_DIALOG .. "; fi",
+        onLine = function(line) if line ~= "" then picked = line end end,
+        onDone = function()
+            runner.dialogOpen = false
+            if picked == NO_DIALOG then
+                statusbar.set("Install zenity or kdialog for file dialogs, or drag the file here", true)
+            elseif picked then
+                onPick(picked)
+            else
+                statusbar.set("Cancelled")
+            end
+        end,
+    })
+end
+
+-- Marks the line of a runtime error in its tab, if that file is open.
+-- Accepts "Error: main.lua:3: msg" (LOVE) and "lua: /path/main.lua:3: msg"
+local function markRuntimeError(line, tabs, Terminal, statusbar)
+    local rest = line:match("^Error:%s+(.*)") or line:match("^%S*lua[%w%.%-]*:%s+(.*)")
+    if not rest then return false end
+    local file, row, msg = Terminal.parseLocation(rest)
+    if not file then return false end
+    local tab = tabs[Terminal.findTab(tabs, file) or 0]
+    if tab then
+        tab.errorLine = row
+        tab.errorMsg = "[RUNTIME ERROR] Line " .. row .. ": " .. msg
+    end
+    statusbar.set((file:match("([^/\\]+)$") or file) .. ":" .. row .. ": " .. msg, true)
+    return true
+end
+
+-- Stops whatever F5/F7 started; used by Shift+F5
+function runner.stopAny(Terminal)
+    if runner.gameJob and runner.gameJob.running then
+        jobs.stop(runner.gameJob)
+        return true, "Program stopped."
+    end
+    if runner.isRunningKotlin then
+        jobs.killGroup(runner.kotlinPidFile)
+        return true, "Stopping Kotlin..."
+    end
+    if Terminal.stop() then return true, "Command stopped." end
+    if runner.isRunningRojo then return runner.stopRojo(Terminal) end
+    return false, "Nothing is running."
+end
+
+function runner.shutdown()
+    if runner.isRunningKotlin then jobs.killGroup(runner.kotlinPidFile) end
+    jobs.stopAll()
+end
+
 -- Opens or initializes a Roblox Rojo project folder via zenity/kdialog [F6]
 function runner.initOrPickRojoProject(openFileFn, Terminal, statusbar)
-    local pickerCmd = 'if command -v zenity >/dev/null 2>&1; then zenity --file-selection --directory --title="Select Roblox Rojo Project Folder" 2>/dev/null; elif command -v kdialog >/dev/null 2>&1; then kdialog --getexistingdirectory "$HOME" 2>/dev/null; fi'
-    local h = io.popen(pickerCmd)
-    local dir = h and (h:read("*l") or ""):match("^%s*(.-)%s*$") or ""
-    if h then h:close() end
-    if dir == "" then return false, "Cancelled folder selection." end
+    runner.pickPath("dir", "Select Roblox Rojo Project Folder", statusbar, function(dir)
+        local ok, msg = runner.openRojoProject(dir, openFileFn, Terminal, statusbar)
+        statusbar.set(msg, not ok)
+    end)
+end
 
+function runner.openRojoProject(dir, openFileFn, Terminal, statusbar)
     -- Initialize Rojo project structure if default.project.json does not exist yet
     if not fileExists(dir .. "/default.project.json") then
         local rojoBin = findRojoBin()
@@ -271,10 +333,11 @@ function runner.run(tabs, projectDir, activeTab, Terminal, statusbar)
             end
         end
 
-        kotlinChannel:clear()
+        kotlinChannel = love.thread.newChannel()
+        runner.kotlinPidFile = os.tmpname()
 
         if Terminal and Terminal.open then
-            Terminal.open(ktDir)
+            Terminal.open(ktDir, false)
             Terminal.addLine("[F5] Starting Kotlin build...")
         end
 
@@ -282,7 +345,10 @@ function runner.run(tabs, projectDir, activeTab, Terminal, statusbar)
         runner.kotlinThread:start({
             projectDir = ktDir,
             targetFile = targetFile,
-            kotlinFiles = kotlinFiles
+            kotlinFiles = kotlinFiles,
+            channel = kotlinChannel,
+            pidFile = runner.kotlinPidFile,
+            setsid = jobs.hasProgram("setsid")
         })
         runner.isRunningKotlin = true
         return true, "Compiling Kotlin (" .. activeTab.name .. ")..."
@@ -323,42 +389,91 @@ function runner.run(tabs, projectDir, activeTab, Terminal, statusbar)
     end
 
     -- 3. LUA FLOW (Auto-detect standalone .lua script vs LOVE2D project)
+    local targetDir = projectDir
+    if activeTab.filepath then
+        targetDir = activeTab.filepath:match("^(.*)[/\\][^/\\]+$") or projectDir
+    end
+
+    -- Only tabs that belong to this project matter: same folder, below it, or new
+    local projectTabs = {}
     for _, tab in ipairs(tabs) do
-        if not isKotlinTab(tab) and not isLuauTab(tab) then
-            tab:checkErrors()
-            if tab.errorMsg then
-                return false, "Cannot run! Syntax error in " .. tab.name
-            end
+        if not isKotlinTab(tab) and not isLuauTab(tab)
+            and (not tab.filepath or tab.filepath:sub(1, #targetDir + 1) == targetDir .. "/") then
+            table.insert(projectTabs, tab)
+        end
+    end
+    for _, tab in ipairs(projectTabs) do
+        tab:checkErrors()
+        if tab.errorMsg then
+            return false, "Cannot run! Syntax error in " .. tab.name
+        end
+    end
+    for _, tab in ipairs(projectTabs) do
+        if tab:isModified() or not tab.filepath then
+            local ok, err = tab:save(targetDir)
+            if not ok then return false, "Failed to save: " .. tostring(err) end
         end
     end
 
-    local savedTarget = nil
-    for _, tab in ipairs(tabs) do
-        local ok, path = tab:save(projectDir)
-        if not ok then
-            return false, "Failed to save: " .. tostring(path)
-        end
-        if tab == activeTab then savedTarget = path end
+    -- conf.lua, or any use of love.* in this tab or in the folder's main.lua
+    local function usesLove(text) return text ~= nil and text:match("%f[%w_]love%.[a-zA-Z_]+") ~= nil end
+    local isLoveProject = fileExists(targetDir .. "/conf.lua") or usesLove(table.concat(activeTab.lines, "\n"))
+    local mainFile = io.open(targetDir .. "/main.lua", "r")
+    if mainFile then
+        isLoveProject = isLoveProject or usesLove(mainFile:read("*a"))
+        mainFile:close()
     end
-
-    local targetFile = savedTarget or (activeTab and activeTab.filepath) or (projectDir .. "/" .. (activeTab and activeTab.name or "main.lua"))
-    local targetDir = targetFile:match("^(.*)[/\\][^/\\]+$") or projectDir
-    local codeText = (activeTab and activeTab.lines) and table.concat(activeTab.lines, "\n") or ""
-    local isLoveProject = fileExists(targetDir .. "/conf.lua") or (codeText:match("love%.[a-zA-Z_]+") ~= nil)
 
     if not isLoveProject then
-        return runner.runLuaInTerminal(activeTab, projectDir, Terminal, statusbar)
+        return runner.runLuaInTerminal(activeTab, projectDir, Terminal, statusbar, tabs)
+    end
+    if not mainFile then
+        return false, "LOVE needs a main.lua in " .. targetDir
     end
 
-    os.execute("love " .. sq(targetDir) .. " &")
+    if runner.gameJob then jobs.stop(runner.gameJob) end -- F5 again restarts it
+    Terminal.setWorkingDir(targetDir)
+    Terminal.addLine("=== LOVE: " .. targetDir .. " ===")
+    local marked = false
+    runner.gameJob = jobs.start({
+        cwd = targetDir,
+        cmd = (jobs.hasProgram("stdbuf") and "stdbuf -oL -eL " or "") .. "love " .. sq(targetDir),
+        onLine = function(line)
+            Terminal.addLine(line)
+            if not marked and markRuntimeError(line, tabs, Terminal, statusbar) then
+                marked = true
+                Terminal.open(targetDir, false)
+            end
+        end,
+        onDone = function(code, stopped)
+            if code == 127 then
+                statusbar.set("'love' was not found. Is LOVE installed and in the PATH?", true)
+            elseif not stopped and not marked then
+                statusbar.set("LOVE closed (exit code " .. code .. ")", code ~= 0)
+            end
+        end,
+    })
     return true, "Running LOVE2D project (" .. targetDir .. ")..."
 end
 
+local luaBin = nil
+local function findLuaBin()
+    if not luaBin then
+        for _, name in ipairs({ "lua", "luajit", "lua5.4", "lua5.3", "lua5.1" }) do
+            if jobs.hasProgram(name) then luaBin = name; break end
+        end
+    end
+    return luaBin
+end
+
 -- Executes the active .lua file directly inside the integrated Terminal [F7]
-function runner.runLuaInTerminal(activeTab, projectDir, Terminal, statusbar)
+function runner.runLuaInTerminal(activeTab, projectDir, Terminal, statusbar, tabs)
     if not activeTab then return false, "No active tab." end
     if isKotlinTab(activeTab) or isLuauTab(activeTab) then
         return false, "Active tab is not a Lua (.lua) file."
+    end
+    if Terminal.isRunning() then
+        return false, "Something is still running in the terminal. Shift+F5 stops it."
     end
 
     activeTab:checkErrors()
@@ -366,31 +481,40 @@ function runner.runLuaInTerminal(activeTab, projectDir, Terminal, statusbar)
         return false, "Syntax error in " .. activeTab.name
     end
 
+    local bin = findLuaBin()
+    if not bin then return false, "No Lua interpreter found (lua or luajit)" end
+
     local ok, path = activeTab:save(projectDir or ".", false)
     if not ok then
         return false, "Failed to save: " .. tostring(path)
     end
 
-    local luaBin = "lua"
-    local h = io.popen("command -v lua 2>/dev/null || command -v luajit 2>/dev/null || command -v lua5.4 2>/dev/null || command -v lua5.1 2>/dev/null")
-    if h then
-        local found = (h:read("*l") or ""):match("^%s*(.-)%s*$")
-        h:close()
-        if found ~= "" then luaBin = found end
-    end
-
-    if Terminal and Terminal.open then
-        local scriptDir = Terminal.getDirFromFilepath and Terminal.getDirFromFilepath(path) or projectDir
-        Terminal.open(scriptDir)
-        Terminal.addLine("=== LUA RUN: " .. (activeTab.name or path) .. " ===")
-        Terminal.execute(string.format('"%s" "%s"', luaBin, path))
-    end
-    return true, "Executed " .. (activeTab.name or "script.lua") .. " in Terminal [F3]"
+    local scriptDir = Terminal.getDirFromFilepath(path) or projectDir
+    local fileName = path:match("([^/\\]+)$")
+    Terminal.open(scriptDir, false)
+    -- Line buffering makes print() show up while the script is still running
+    local cmd = (jobs.hasProgram("stdbuf") and "stdbuf -oL " or "") .. bin .. " " .. sq("./" .. fileName)
+    local marked = false
+    Terminal.execute(cmd, {
+        label = "=== LUA RUN: " .. activeTab.name .. " ===",
+        onLine = function(line)
+            marked = markRuntimeError(line, tabs or { activeTab }, Terminal, statusbar) or marked
+        end,
+        onDone = function(code, stopped)
+            if not stopped and not marked then
+                statusbar.set(activeTab.name .. " finished (exit code " .. code .. ")", code ~= 0)
+            end
+        end,
+    })
+    return true, "Running " .. activeTab.name .. " in Terminal [F3]"
 end
 
--- Drains background Kotlin and Rojo worker messages without blocking the IDE UI
+-- Drains background messages without blocking the IDE UI
 function runner.update(tabs, Terminal, statusbar)
+    jobs.update()
+
     if runner.isRunningKotlin then
+        local alive = runner.kotlinThread:isRunning() -- read before draining
         while true do
             local msg = kotlinChannel:pop()
             if not msg then break end
@@ -426,41 +550,13 @@ function runner.update(tabs, Terminal, statusbar)
             end
         end
 
-        if runner.kotlinThread and not runner.kotlinThread:isRunning() then
+        if not alive then
+            os.remove(runner.kotlinPidFile)
             local threadErr = runner.kotlinThread:getError()
             if threadErr and Terminal and Terminal.addLine then
                 Terminal.addLine("[THREAD ERROR] " .. tostring(threadErr))
             end
             runner.isRunningKotlin = false
-        end
-    end
-
-    -- Drain Rojo Live-Sync messages
-    if runner.isRunningRojo or rojoChannel:getCount() > 0 then
-        while true do
-            local msg = rojoChannel:pop()
-            if not msg then break end
-
-            if msg.type == "status" then
-                if statusbar and statusbar.set then statusbar.set(msg.text, false) end
-            elseif msg.type == "log" then
-                if Terminal and Terminal.addLine then Terminal.addLine(msg.text) end
-            elseif msg.type == "error" then
-                if Terminal and Terminal.addLine then Terminal.addLine("[ROJO ERROR] " .. msg.text) end
-                if statusbar and statusbar.set then statusbar.set("Rojo: " .. msg.text, true) end
-            elseif msg.type == "done" then
-                runner.isRunningRojo = false
-                runner.rojoProjectDir = nil
-                if statusbar and statusbar.set then statusbar.set(msg.text, false) end
-            end
-        end
-
-        if runner.rojoThread and not runner.rojoThread:isRunning() then
-            local threadErr = runner.rojoThread:getError()
-            if threadErr and Terminal and Terminal.addLine then
-                Terminal.addLine("[ROJO THREAD ERROR] " .. tostring(threadErr))
-            end
-            runner.isRunningRojo = false
         end
     end
 end

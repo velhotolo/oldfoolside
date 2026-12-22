@@ -1,4 +1,5 @@
-local dictionary = {
+-- Words are split by language so a Lua file never suggests Kotlin and vice versa
+local luaWords = {
     -- Standard Lua
     "and", "break", "do", "else", "elseif", "end", "false", "for", "goto", "if", "in",
     "nil", "not", "or", "repeat", "then", "true", "until", "while", "math.floor", "math.max", "string.sub",
@@ -22,12 +23,19 @@ local dictionary = {
     "io.read", "io.stderr", "io.stdin", "io.stdout", "io.tmpfile", "io.type", "io.write",
     "os.clock", "os.date", "os.difftime", "os.execute", "os.exit", "os.getenv",
     "os.remove", "os.rename", "os.setlocale", "os.time", "os.tmpname",
+}
 
-    -- LOVE 11.5 callbacks and modules
+-- LOVE 11.5: the most used ones come first; the rest is read from love itself
+local loveWords = {
+    "love.load", "love.update", "love.draw", "love.keypressed", "love.keyreleased",
+    "love.mousepressed", "love.mousereleased", "love.mousemoved", "love.wheelmoved",
+    "love.textinput", "love.resize", "love.focus", "love.quit", "love.filedropped",
     "love.graphics.print", "love.graphics.rectangle", "love.graphics.setColor", "love.graphics.clear",
     "love.graphics.draw", "love.graphics.newImage", "love.graphics.newFont", "love.graphics.setScissor",
     "love.window.setTitle", "love.window.setMode", "love.keyboard.isDown", "love.timer.getTime",
+}
 
+local luauWords = {
     -- Luau / Roblox keywords and types
     "continue", "export", "typeof",
     "number", "string", "boolean", "any", "unknown", "never", "buffer",
@@ -41,7 +49,9 @@ local dictionary = {
     "CFrame.new", "CFrame.Angles", "CFrame.lookAt",
     "Color3.new", "Color3.fromRGB", "Color3.fromHex",
     "UDim2.new", "UDim2.fromScale", "UDim2.fromOffset",
+}
 
+local kotlinWords = {
     -- Kotlin Keywords & Standard Library
     "fun", "val", "var", "package", "import", "class", "interface", "object",
     "data", "sealed", "enum", "companion", "override", "open", "private", "public",
@@ -49,7 +59,41 @@ local dictionary = {
     "when", "null", "this", "super", "try", "catch", "finally", "throw",
     "println", "readln", "readLine", "listOf", "mutableListOf", "mapOf", "mutableMapOf",
     "setOf", "arrayOf", "Int", "Long", "Double", "Float", "Boolean", "String",
-    "Char", "Unit", "Any", "Nothing", "List", "MutableList", "Map", "MutableMap", "Array"
+    "Char", "Unit", "Any", "Nothing", "List", "MutableList", "Map", "MutableMap", "Array",
+    "if", "else", "for", "while", "do", "in", "is", "as", "return", "break", "continue", "true", "false"
+}
+
+-- Adds every function the running LOVE offers (love.graphics.circle, ...)
+do
+    pcall(require, "love.physics")
+    local seen, extra = {}, {}
+    for _, w in ipairs(loveWords) do seen[w] = true end
+    for modName, mod in pairs(love) do
+        if type(mod) == "table" and modName ~= "handlers" and not modName:match("^_") then
+            for fnName, fn in pairs(mod) do
+                local word = "love." .. modName .. "." .. tostring(fnName)
+                if type(fn) == "function" and not tostring(fnName):match("^_") and not seen[word] then
+                    extra[#extra + 1] = word
+                end
+            end
+        end
+    end
+    table.sort(extra)
+    for _, w in ipairs(extra) do loveWords[#loveWords + 1] = w end
+end
+
+local function join(...)
+    local out = {}
+    for _, list in ipairs({ ... }) do
+        for _, w in ipairs(list) do out[#out + 1] = w end
+    end
+    return out
+end
+
+local words = {
+    lua    = join(luaWords, loveWords),
+    luau   = join(luaWords, luauWords),
+    kotlin = kotlinWords,
 }
 
 local macros = {
@@ -93,4 +137,18 @@ local macros = {
     ["kt_if"]        = { "if (condition) {", "    ", "}" }
 }
 
-return { dictionary = dictionary, macros = macros }
+-- In Kotlin tabs the short names expand to the Kotlin versions
+local kotlinAliases = {
+    main = "kt_main", fun = "kt_fun", class = "kt_class", data = "kt_data",
+    when = "kt_when", ["for"] = "kt_for", ["if"] = "kt_if"
+}
+
+local function getMacro(word, mode)
+    if mode == "kotlin" then
+        word = kotlinAliases[word] or word
+        return word:match("^kt_") and macros[word] or nil
+    end
+    return macros[word]
+end
+
+return { words = words, macros = macros, getMacro = getMacro }

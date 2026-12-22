@@ -18,25 +18,16 @@ local Search = {
     debounceDelay = 0.15,
     debounceTimer = 0,
     isDirty       = false,
-    targetTab     = nil
+    targetTab     = nil,
+    anchor        = nil, -- where the cursor was when typing began
+    onJump        = nil  -- set by main.lua to keep the match on screen
 }
 
--- Safely truncates a UTF-8 string to a maximum character count
+-- Keeps the last maxChars characters, so the end being typed stays visible
 local function truncateUTF8(str, maxChars)
-    if not str then return "" end
-    local ok, valid = pcall(utf8.len, str)
-    if not ok or not valid then
-        return str:sub(1, maxChars)
-    end
-
-    local count = 0
-    for p, _ in utf8.codes(str) do
-        count = count + 1
-        if count > maxChars then
-            return str:sub(1, p - 1) .. "..."
-        end
-    end
-    return str
+    local count = utf8.len(str)
+    if not count or count <= maxChars then return str end
+    return "..." .. str:sub(utf8.offset(str, -maxChars))
 end
 
 -- Sanitizes invalid UTF-8 sequences to prevent rendering errors
@@ -98,6 +89,7 @@ function Search.jumpToCurrentMatch(tab)
     tab.selEnd   = { x = m.col + m.len, y = m.row }
 
     syncViewport(tab, m.row)
+    if Search.onJump then Search.onJump(tab) end
 end
 
 -- Scans all lines in the active tab for case-insensitive plain-text matches
@@ -112,8 +104,9 @@ function Search.executeSearch(tab)
     local qLower = Search.query:lower()
     if #qLower == 0 then return end
 
-    local curY = tab.cy or 1
-    local curX = tab.cx or 1
+    -- Search from where the user started, not from the previous partial match
+    local from = Search.anchor or { x = tab.cx or 1, y = tab.cy or 1 }
+    local curY, curX = from.y, from.x
     local bestIndex = 1
     local foundAhead = false
     local matchCount = 0
@@ -167,6 +160,10 @@ end
 
 -- Schedules a debounced search pass
 function Search.scheduleSearch(tab)
+    if tab ~= Search.targetTab or not Search.anchor then
+        Search.anchor = { x = tab.cx, y = tab.cy }
+        Search.matches, Search.byRow = {}, {}
+    end
     Search.targetTab = tab
     Search.debounceTimer = Search.debounceDelay
     Search.isDirty = true
@@ -188,6 +185,14 @@ function Search.open(tab)
     Search.visible   = true
     Search.active    = true
     Search.targetTab = tab
+
+    -- A selected piece of a line becomes the first query
+    local s, e = tab:getSelectionRange()
+    Search.anchor = { x = s and s.x or tab.cx, y = s and s.y or tab.cy }
+    if s and s.y == e.y then
+        Search.query = tab:getSelectedText()
+        Search.executeSearch(tab)
+    end
 end
 
 -- Closes the search bar and clears the query and match list
@@ -195,14 +200,17 @@ function Search.close()
     Search.visible   = false
     Search.active    = false
     Search.targetTab = nil
+    Search.anchor    = nil
     resetState()
 end
 
 -- Advances to the next match occurrence
 function Search.next(tab)
+    if Search.isDirty then Search.executeSearch(tab) return end
     if #Search.matches == 0 then return end
     Search.matchIdx = (Search.matchIdx % #Search.matches) + 1
     Search.jumpToCurrentMatch(tab)
+    Search.anchor = { x = tab.selStart.x, y = tab.selStart.y }
 end
 
 -- Moves to the previous match occurrence
@@ -211,12 +219,13 @@ function Search.prev(tab)
     Search.matchIdx = Search.matchIdx - 1
     if Search.matchIdx < 1 then Search.matchIdx = #Search.matches end
     Search.jumpToCurrentMatch(tab)
+    Search.anchor = { x = tab.selStart.x, y = tab.selStart.y }
 end
 
 -- Appends typed characters to the query and schedules a search
 function Search.textinput(t, tab)
     if not Search.visible then return end
-    Search.query = Search.query .. tostring(t or "")
+    Search.query = Search.query .. tostring(t or ""):gsub("[\r\n].*", "")
     Search.scheduleSearch(tab)
 end
 

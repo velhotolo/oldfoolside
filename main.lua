@@ -12,18 +12,27 @@ local runner            = require("runner")
 local search            = require("search")
 local utf8              = require("utf8")
 local Terminal          = require("terminal")
+local drafts            = require("drafts")
+local mods              = require("mods")
 
 local tabs              = {}
 local activeTabIdx      = 1
 local splitScreen       = false
 local activePane        = 1
 local rightTabIdx       = 2
-local codeFont          = nil
+local codeFont          = nil -- monospaced: columns line up in the code and terminal
+local uiFont            = nil
 local isSelecting       = false
 local pendingCloseIdx   = nil
 local autosaveTimer     = 0
 local AUTOSAVE_INTERVAL = 30
 local swallowText       = false
+local lastEscape        = -10
+local quitAnyway        = false
+
+local TOP_Y             = 45 -- first text line
+local BOTTOM_H          = 34 -- status bar
+local ESC_QUIT_TIME     = 2
 
 -- -------------------------------------------------------------------------
 -- Defensive string and buffer utilities
@@ -55,27 +64,14 @@ local function sanitizeTab(tab)
     tab.scrollY = math.max(0, tab.scrollY or 0)
 end
 
-local function loadCodeFont(size)
-    size = size or 16
-    local candidatePaths = {
-        "dejavu.ttf",
-        "fonts/dejavu.ttf"
-    }
-
-    for _, path in ipairs(candidatePaths) do
-        local exists = false
-        if love.filesystem.getInfo then
-            exists = love.filesystem.getInfo(path) ~= nil
-        elseif love.filesystem.exists then
-            exists = love.filesystem.exists(path)
-        end
-
-        if exists then
+-- Loads the first font file that exists; falls back to the one built into LOVE
+local function loadFont(size, ...)
+    for _, path in ipairs({ ... }) do
+        if love.filesystem.getInfo(path) then
             local ok, font = pcall(love.graphics.newFont, path, size)
             if ok and font then return font end
         end
     end
-
     return love.graphics.newFont(size)
 end
 
@@ -99,38 +95,31 @@ local function getActiveTab()
     return tab
 end
 
+-- Saves modified files in place. Tabs without a file go to the drafts folder
+-- instead of appearing in the project. Returns the names that failed.
 local function autosaveAll()
-    local saved = 0
+    local saved, failed = 0, {}
     for _, tab in ipairs(tabs) do
-        if tab and tab.isModified and tab:isModified() then
-            local ok = tab:save(nil, false)
-            if ok then saved = saved + 1 end
+        if tab.filepath and tab:isModified() then
+            if tab:save(nil, false) then
+                saved = saved + 1
+            else
+                failed[#failed + 1] = tab.name
+            end
         end
     end
-    if saved > 0 and statusbar and statusbar.set then
+    if drafts.save(tabs) == false then failed[#failed + 1] = "drafts" end
+
+    if #failed > 0 then
+        statusbar.set("Could not save: " .. table.concat(failed, ", "), true)
+    elseif saved > 0 and statusbar and statusbar.set then
         if runner and runner.isRunningRojo then
             statusbar.set("Auto-synced " .. saved .. " file(s) to Roblox Studio (Rojo)")
         else
             statusbar.set("Auto-saved " .. saved .. " file(s)")
         end
     end
-end
-
-local function snapUtf8(line, pos)
-    line = tostring(line or "")
-    pos = pos or 1
-    if pos > #line then return #line + 1 end
-    if pos < 1 then return 1 end
-
-    while pos > 1 do
-        local b = string.byte(line, pos)
-        if b and b >= 128 and b < 192 then
-            pos = pos - 1
-        else
-            break
-        end
-    end
-    return pos
+    return failed
 end
 
 -- Returns the resolved directory of a tab's saved file, or nil if unsaved
@@ -144,6 +133,42 @@ local function getSavedFileDir(tab)
     return nil
 end
 
+-- Gutter grows with the number of digits. Returns its width and where text starts
+local function gutterMetrics(tab)
+    local digits = math.max(3, #tostring(#tab.lines))
+    local gutterW = math.max(50, safeWidth(codeFont, ("0"):rep(digits)) + 14)
+    return gutterW, gutterW + 10
+end
+
+-- Left edge and width of a pane
+local function paneRect(pane)
+    local w = love.graphics.getWidth()
+    if not splitScreen then return 0, w end
+    local halfW = math.floor(w / 2)
+    if pane == 2 then return halfW, w - halfW end
+    return 0, halfW
+end
+
+-- Screen x of column 1 for the active tab
+local function activeTextX(tab)
+    local _, textX = gutterMetrics(tab)
+    return (paneRect(activePane)) + textX - tab.scrollX
+end
+
+-- Puts a tab in the pane being used
+local function showTab(idx)
+    if splitScreen and activePane == 2 then
+        rightTabIdx = idx
+    else
+        activeTabIdx = idx
+    end
+    autocomplete.close()
+end
+
+local function shownTabIdx()
+    return (splitScreen and activePane == 2) and rightTabIdx or activeTabIdx
+end
+
 -- Keeps the cursor within the visible viewport with a lookahead margin so
 -- the editor scrolls before the cursor reaches the bottom or top edge
 local function ensureCursorVisible(tab)
@@ -151,10 +176,8 @@ local function ensureCursorVisible(tab)
     sanitizeTab(tab)
 
     local lineH = (codeFont and codeFont:getHeight() or 16) + 4
-    local topY = 45
-    local bottomBarH = 34
-    local winH = love.graphics.getHeight()
-    local visibleLines = math.max(1, math.floor((winH - topY - bottomBarH) / lineH))
+    local winH = love.graphics.getHeight() - Terminal.getCoveredHeight()
+    local visibleLines = math.max(1, math.floor((winH - TOP_Y - BOTTOM_H) / lineH))
     local scrollMargin = math.min(3, math.floor((visibleLines - 1) / 2))
 
     local topThreshold = tab.scrollY + scrollMargin
@@ -164,6 +187,17 @@ local function ensureCursorVisible(tab)
         tab.scrollY = math.max(0, (tab.cy - 1) - scrollMargin)
     elseif tab.cy > bottomThreshold then
         tab.scrollY = math.max(0, tab.cy - (visibleLines - scrollMargin))
+    end
+
+    -- Sideways: lines wider than the pane
+    local _, paneW = paneRect(activePane)
+    local _, textX = gutterMetrics(tab)
+    local viewW = math.max(40, paneW - textX - 20)
+    local cursorX = safeWidth(codeFont, safeSub(tab.lines[tab.cy], 1, tab.cx - 1))
+    if cursorX < tab.scrollX then
+        tab.scrollX = math.max(0, cursorX - math.min(80, viewW / 4))
+    elseif cursorX > tab.scrollX + viewW then
+        tab.scrollX = cursorX - viewW + math.min(80, viewW / 4)
     end
 end
 
@@ -180,13 +214,13 @@ end
 local function openFile(filepath)
     if not filepath or filepath == "" then return end
 
+    -- Always work with the full path: "main.lua" and "/home/me/main.lua" are one file
+    local dir = Terminal.getDirFromFilepath(filepath)
+    if dir then filepath = dir:gsub("/$", "") .. "/" .. filepath:match("([^/\\]*)$") end
+
     for i, tab in ipairs(tabs) do
         if tab.filepath == filepath then
-            if splitScreen and activePane == 2 then
-                rightTabIdx = i
-            else
-                activeTabIdx = i
-            end
+            showTab(i)
             if statusbar and statusbar.set then statusbar.set("Already open: " .. tab.name) end
             return
         end
@@ -200,6 +234,10 @@ local function openFile(filepath)
 
     local content = file:read("*a")
     file:close()
+    if not content then -- folders open fine on Linux, but cannot be read
+        statusbar.set("Not a file: " .. filepath, true)
+        return
+    end
     if not utf8.len(content) then
         if statusbar and statusbar.set then statusbar.set("Not a UTF-8 file: " .. filepath, true) end
         return
@@ -207,20 +245,33 @@ local function openFile(filepath)
 
     local name = filepath:match("([^/\\]+)$") or filepath
     local newTab = tab_class:new(name, splitLines(content), filepath)
+    if content:find("\r\n", 1, true) then newTab.eol = "\r\n" end
 
     table.insert(tabs, newTab)
-    if splitScreen and activePane == 2 then
-        rightTabIdx = #tabs
-    else
-        activeTabIdx = #tabs
-    end
+    showTab(#tabs)
 
     if Terminal and not Terminal.isOpen then
         local dir = getSavedFileDir(newTab)
         if dir then Terminal.setWorkingDir(dir) end
     end
-    if autocomplete and autocomplete.close then autocomplete.close() end
     if statusbar and statusbar.set then statusbar.set("Opened: " .. name) end
+end
+
+-- Opens the file of an error line clicked in the terminal and goes to that line
+local function goToLocation(file, row)
+    local found, fullPath = Terminal.findTab(tabs, file)
+    if found then
+        showTab(found)
+    else
+        local before = #tabs
+        openFile(fullPath)
+        if #tabs == before then return end -- could not open it
+    end
+    local tab = getActiveTab()
+    tab:clearSelection()
+    tab.cy, tab.cx = math.min(row, #tab.lines), 1
+    ensureCursorVisible(tab)
+    Terminal.focused = false
 end
 
 function love.filedropped(file)
@@ -240,9 +291,7 @@ local function closeTab(idxToClose, force)
 
     if not force and targetTab.isModified and targetTab:isModified() then
         pendingCloseIdx = idxToClose
-        if statusbar and statusbar.set then
-            statusbar.set("Save changes to " .. targetTab.name .. "? (Y)es / (N)o / (Esc) Cancel", true)
-        end
+        statusbar.prompt = "Save changes to " .. targetTab.name .. "? (Y)es / (N)o / (Esc) Cancel"
         return
     end
 
@@ -265,25 +314,25 @@ end
 local function screenToCursor(mx, my, tab, offsetX)
     if not tab then return 1, 1 end
     sanitizeTab(tab)
-    offsetX = offsetX or 0
+    local _, textX = gutterMetrics(tab)
+    local x0 = (offsetX or 0) + textX - (tab.scrollX or 0)
     local lineH = (codeFont and codeFont:getHeight() or 16) + 4
-    local topY = 45
 
-    local row = math.floor((my - topY) / lineH) + 1 + (tab.scrollY or 0)
+    local row = math.floor((my - TOP_Y) / lineH) + 1 + (tab.scrollY or 0)
     row = math.max(1, math.min(#tab.lines, row))
 
     local line = tab.lines[row] or ""
     local col = #line + 1
 
-    local pos = 1
+    local pos, prevW = 1, 0
     while pos <= #line do
         local nextPos = safeOffset(line, 2, pos) or (#line + 1)
         local w = safeWidth(codeFont, safeSub(line, 1, nextPos - 1))
-        if offsetX + 60 + w > mx then
+        if x0 + (prevW + w) / 2 > mx then -- nearest gap between two letters
             col = pos
             break
         end
-        pos = nextPos
+        pos, prevW = nextPos, w
     end
     return col, row
 end
@@ -296,7 +345,8 @@ function love.load(args)
     love.window.setTitle("Old Fool's IDE")
     love.keyboard.setKeyRepeat(true)
 
-    codeFont = loadCodeFont(16)
+    codeFont = loadFont(16, "dejavu-mono.ttf", "dejavu.ttf")
+    uiFont = loadFont(16, "dejavu.ttf")
     love.graphics.setFont(codeFont)
 
     local mainPath = "main.lua"
@@ -319,9 +369,18 @@ function love.load(args)
         }
     end
 
+    drafts.restore(function(name, text)
+        local tab = tab_class:new(name, splitLines(text))
+        tab.savedIdx = -1 -- still not saved anywhere
+        table.insert(tabs, tab)
+        statusbar.set("Restored unsaved tabs from last time")
+    end)
+
     if args and #args > 0 then
         for i = 1, #args do openFile(args[i]) end
     end
+
+    search.onJump = ensureCursorVisible
 end
 
 function love.update(dt)
@@ -335,8 +394,20 @@ function love.update(dt)
 
     if (help and help.visible) or pendingCloseIdx then return end
 
-    if search and search.update then
+    if search.visible then
+        local tab = getActiveTab()
+        if tab ~= search.targetTab then search.scheduleSearch(tab) end
         search.update(dt)
+    end
+
+    -- Dragging past the top or bottom edge keeps scrolling and selecting
+    if isSelecting then
+        local mx, my = love.mouse.getPosition()
+        local bottom = love.graphics.getHeight() - BOTTOM_H - Terminal.getCoveredHeight()
+        if my < TOP_Y or my > bottom then
+            getActiveTab():scroll(my < TOP_Y and -1 or 1)
+            love.mousemoved(mx, math.max(TOP_Y, math.min(bottom - 1, my)))
+        end
     end
 
     -- Process debounced error-checking timer for each open tab
@@ -358,31 +429,62 @@ function love.resize()
 end
 
 function love.focus(focused)
-    if not focused then autosaveAll() end
+    if not focused then
+        mods.reset() -- Alt+Tab swallows the key release
+        autosaveAll()
+    end
+end
+
+function love.keyreleased(key)
+    mods.release(key)
 end
 
 function love.quit()
-    autosaveAll()
-    if runner and runner.stopRojo then
-        runner.stopRojo()
+    local failed = autosaveAll()
+    if #failed > 0 and not quitAnyway then
+        quitAnyway = true
+        statusbar.set("Could not save " .. table.concat(failed, ", ") .. ". Quit again to leave anyway", true)
+        return true
     end
+    runner.shutdown()
 end
 
 function love.wheelmoved(x, y)
-    if tabbar and tabbar.wheelmoved and tabbar.wheelmoved(x, y, codeFont, tabs) then
+    if tabbar and tabbar.wheelmoved and tabbar.wheelmoved(x, y, uiFont, tabs) then
         return
     end
 
-    local tab = getActiveTab()
-    if tab and tab.scroll then
-        tab:scroll(-y * 3)
+    if help.visible then return end
+
+    local mx, my = love.mouse.getPosition()
+    if Terminal.contains(mx, my) then
+        Terminal.wheelmoved(y)
+        return
     end
+
+    -- In split-screen, scroll the pane under the mouse
+    local tab = getActiveTab()
+    if splitScreen then
+        tab = (mx >= math.floor(love.graphics.getWidth() / 2)) and tabs[rightTabIdx] or tabs[activeTabIdx]
+    end
+    if mods.shift() then x, y = -y, 0 end
+    if y ~= 0 then tab:scroll(-y * 3) end
+    if x ~= 0 then tab.scrollX = math.max(0, tab.scrollX + x * 40) end
 end
 
-function love.mousepressed(mx, my, button)
+function love.mousepressed(mx, my, button, _, presses)
     if (help and help.visible) or pendingCloseIdx then return end
     local activeTab = getActiveTab()
     if not activeTab then return end
+
+    if Terminal.contains(mx, my) then
+        if button == 1 then
+            local file, row = Terminal.mousepressed(mx, my)
+            if file then goToLocation(file, row) end
+        end
+        return
+    end
+    Terminal.focused = false
 
     if search and search.visible and search.mousepressed then
         if search.mousepressed(mx, my, button, activeTab) then
@@ -397,18 +499,13 @@ function love.mousepressed(mx, my, button)
 
     if button == 1 then
         if tabbar and tabbar.getClickedIndex then
-            local clicked, clickedClose = tabbar.getClickedIndex(mx, my, codeFont, tabs)
+            local clicked, clickedClose = tabbar.getClickedIndex(mx, my, uiFont, tabs)
             if clicked then
                 if clickedClose then
                     closeTab(clicked)
                     return
                 end
-                if splitScreen and activePane == 2 then
-                    rightTabIdx = clicked
-                else
-                    activeTabIdx = clicked
-                end
-                if autocomplete and autocomplete.close then autocomplete.close() end
+                showTab(clicked)
                 if statusbar and statusbar.set and tabs[clicked] then
                     statusbar.set("Switched to: " .. tabs[clicked].name)
                 end
@@ -431,10 +528,19 @@ function love.mousepressed(mx, my, button)
 
             local tab = getActiveTab()
             local cx, cy = screenToCursor(mx, my, tab, offsetX)
+            if mods.shift() then
+                if not tab:hasSelection() then tab.selStart = { x = tab.cx, y = tab.cy } end
+                tab.selEnd = { x = cx, y = cy }
+            else
+                tab.selStart = { x = cx, y = cy }
+                tab.selEnd = nil
+            end
             tab.cx, tab.cy = cx, cy
-            tab.selStart = { x = cx, y = cy }
-            tab.selEnd = nil
-            isSelecting = true
+            if presses == 2 then
+                tab:selectWord()
+            else
+                isSelecting = true
+            end
             if autocomplete and autocomplete.close then autocomplete.close() end
         end
     end
@@ -459,9 +565,8 @@ function love.textinput(t)
         return
     end
 
-    if Terminal and Terminal.textinput and Terminal.textinput(t) then
-        return
-    end
+    if pendingCloseIdx or help.visible then return end
+    if Terminal.textinput(t) then return end
 
     local tab = getActiveTab()
     if not tab then return end
@@ -483,8 +588,11 @@ function love.textinput(t)
     if autocomplete and autocomplete.update then autocomplete.update(tab, dictionary) end
 end
 
-function love.keypressed(key)
-    if Terminal and Terminal.keypressed and Terminal.keypressed(key, getSavedFileDir(getActiveTab())) then return end
+function love.keypressed(key, _, isRepeat)
+    mods.press(key)
+
+    -- Holding F5 or Esc must not run or quit over and over
+    if isRepeat and (key == "escape" or key:match("^f%d+$")) then return end
 
     if pendingCloseIdx then
         local idx = pendingCloseIdx
@@ -492,9 +600,9 @@ function love.keypressed(key)
 
         if key == "y" then
             swallowText = true
-            pendingCloseIdx = nil
+            pendingCloseIdx, statusbar.prompt = nil, nil
             if targetTab and targetTab.save then
-                local ok, path = targetTab:save(nil, true)
+                local ok, path = targetTab:save(Terminal.cwd, true)
                 if ok then
                     closeTab(idx, true)
                 elseif statusbar and statusbar.set then
@@ -503,14 +611,21 @@ function love.keypressed(key)
             end
         elseif key == "n" then
             swallowText = true
-            pendingCloseIdx = nil
+            pendingCloseIdx, statusbar.prompt = nil, nil
             closeTab(idx, true)
         elseif key == "escape" then
-            pendingCloseIdx = nil
+            pendingCloseIdx, statusbar.prompt = nil, nil
             if statusbar and statusbar.set then statusbar.set("Close cancelled") end
         end
         return
     end
+
+    if help.visible then
+        if key == "escape" or key == "f1" then help.toggle() end
+        return
+    end
+
+    if Terminal.keypressed(key, getSavedFileDir(getActiveTab())) then return end
 
     local tab = getActiveTab()
     if not tab then return end
@@ -518,11 +633,8 @@ function love.keypressed(key)
 
     if tab.renaming then
         if key == "return" or key == "kpenter" then
-            if tab.confirmRename and tab:confirmRename() then
-                if statusbar and statusbar.set then statusbar.set("Renamed tab to: " .. tab.name) end
-            else
-                if statusbar and statusbar.set then statusbar.set("Rename cancelled or invalid") end
-            end
+            local ok, reason = tab:confirmRename()
+            statusbar.set(ok and ("Renamed tab to: " .. tab.name) or reason, not ok and reason ~= "Rename cancelled")
         elseif key == "escape" then
             if tab.cancelRename then tab:cancelRename() end
             if statusbar and statusbar.set then statusbar.set("Rename cancelled") end
@@ -533,16 +645,13 @@ function love.keypressed(key)
         return
     end
 
-    if help and help.visible then
-        if key == "escape" or key == "f1" then help.toggle() end
-        return
-    end
-
     if search and search.visible then
-        local ctrl  = love.keyboard.isDown("lctrl", "rctrl")
-        local shift = love.keyboard.isDown("lshift", "rshift")
+        local ctrl  = mods.ctrl()
+        local shift = mods.shift()
         if ctrl and key == "f" then
             if search.open then search.open(tab) end
+        elseif ctrl and key == "v" then
+            search.textinput(love.system.getClipboardText(), tab)
         elseif key == "escape" then
             if search.close then search.close() end
         elseif key == "backspace" then
@@ -580,24 +689,21 @@ function love.keypressed(key)
         if Terminal and Terminal.toggle then Terminal.toggle(getSavedFileDir(getActiveTab())) end
         return
     elseif key == "f5" then
-        local shiftHeld = love.keyboard.isDown("lshift", "rshift")
-        if shiftHeld and runner and runner.stopRojo then
-            local ok, msg = runner.stopRojo(Terminal, statusbar)
+        local shiftHeld = mods.shift()
+        if shiftHeld then
+            local ok, msg = runner.stopAny(Terminal)
             if statusbar and statusbar.set then statusbar.set(msg, not ok) end
         elseif runner and runner.run then
-            local ok, msg = runner.run(tabs, ".", getActiveTab(), Terminal, statusbar)
+            local ok, msg = runner.run(tabs, Terminal.cwd, getActiveTab(), Terminal, statusbar)
             if statusbar and statusbar.set then statusbar.set(msg, not ok) end
         end
         return
     elseif key == "f6" then
-        if runner and runner.initOrPickRojoProject then
-            local ok, msg = runner.initOrPickRojoProject(openFile, Terminal, statusbar)
-            if statusbar and statusbar.set then statusbar.set(msg, not ok) end
-        end
+        runner.initOrPickRojoProject(openFile, Terminal, statusbar)
         return
     elseif key == "f7" then
         if runner and runner.runLuaInTerminal then
-            local ok, msg = runner.runLuaInTerminal(getActiveTab(), ".", Terminal, statusbar)
+            local ok, msg = runner.runLuaInTerminal(getActiveTab(), Terminal.cwd, Terminal, statusbar, tabs)
             if statusbar and statusbar.set then statusbar.set(msg, not ok) end
         end
         return
@@ -614,8 +720,13 @@ function love.keypressed(key)
         return
     end
 
-    if autocomplete and autocomplete.isOpen and autocomplete.isOpen() then
-        if key == "down" then
+    if autocomplete.isOpen() then
+        local typed = safeSub(tab.lines[tab.cy], 1, tab.cx - 1):match("([%w_]+)$")
+        if key == "tab" and typed and dictionary.getMacro(typed, tab.mode) then
+            autocomplete.close() -- the macro below wins over the suggestion
+        elseif (key == "return" or key == "kpenter") and autocomplete.exact then
+            autocomplete.close() -- "do" is complete: Enter is a new line, not "dofile"
+        elseif key == "down" then
             autocomplete.move(1)
             return
         elseif key == "up" then
@@ -631,11 +742,19 @@ function love.keypressed(key)
         end
     end
 
-    local ctrl  = love.keyboard.isDown("lctrl", "rctrl")
-    local shift = love.keyboard.isDown("lshift", "rshift")
+    local ctrl  = mods.ctrl()
+    local shift = mods.shift()
 
     if key == "escape" then
-        love.event.quit()
+        local now = love.timer.getTime()
+        if tab:hasSelection() then
+            tab:clearSelection()
+        elseif now - lastEscape < ESC_QUIT_TIME then
+            love.event.quit()
+        else
+            lastEscape = now
+            statusbar.set("Press Esc again to quit")
+        end
         return
     end
 
@@ -645,7 +764,7 @@ function love.keypressed(key)
             local line   = tab.lines[tab.cy] or ""
             local before = safeSub(line, 1, (tab.cx or 1) - 1)
             local word   = string.match(before, "([%w_]+)$")
-            local macro  = word and dictionary and dictionary.macros and dictionary.macros[word]
+            local macro  = word and dictionary.getMacro(word, tab.mode)
 
             if macro then
                 local indent = string.match(line, "^%s*") or ""
@@ -660,8 +779,10 @@ function love.keypressed(key)
                 if tab.paste then tab:paste(table.concat(body, "\n")) end
 
                 sanitizeTab(tab)
-                tab.cy = math.min(#tab.lines, startY + 1)
-                tab.cx = #(tab.lines[tab.cy] or "") + 1
+                if #macro > 1 then
+                    tab.cy = math.min(#tab.lines, startY + 1)
+                    tab.cx = #(tab.lines[tab.cy] or "") + 1
+                end
                 ensureCursorVisible(tab)
                 if autocomplete and autocomplete.close then autocomplete.close() end
                 return
@@ -679,8 +800,9 @@ function love.keypressed(key)
     end
 
     if ctrl then
+        autocomplete.close()
         if key == "s" then
-            local defaultDir = (Terminal and Terminal.cwd) or "."
+            local defaultDir = Terminal.cwd
             local ok, path = tab:save(defaultDir, true)
             if ok then
                 ensureCursorVisible(tab)
@@ -692,19 +814,14 @@ function love.keypressed(key)
                     if runner and runner.isRunningRojo then
                         statusbar.set("Saved & synced to Roblox Studio: " .. tab.name)
                     else
-                        statusbar.set("Saved: " .. tab.name)
+                        statusbar.set("Saved: " .. path)
                     end
                 end
             else
                 if statusbar and statusbar.set then statusbar.set("Failed to save: " .. tostring(path), true) end
             end
         elseif key == "o" then
-            local handle = io.popen('if command -v zenity >/dev/null 2>&1; then zenity --file-selection --title="Open file" 2>/dev/null; elif command -v kdialog >/dev/null 2>&1; then kdialog --getopenfilename "$HOME" 2>/dev/null; fi')
-            if handle then
-                local filepath = handle:read("*l")
-                handle:close()
-                openFile(filepath)
-            end
+            runner.pickPath("file", "Open file", statusbar, openFile)
         elseif key == "r" then
             if tab.startRename then tab:startRename() end
             if autocomplete and autocomplete.close then autocomplete.close() end
@@ -721,16 +838,17 @@ function love.keypressed(key)
             local n = #tabs + 1
             local function taken(name)
                 for _, t in ipairs(tabs) do if t.name == name then return true end end
-                return false
+                local f = io.open(Terminal.cwd .. "/" .. name, "r")
+                if f then f:close() end
+                return f ~= nil
             end
             while taken("module_" .. n .. ".lua") do n = n + 1 end
             local newName = "module_" .. n .. ".lua"
             table.insert(tabs, tab_class:new(newName))
-            activeTabIdx = #tabs
+            showTab(#tabs)
             if statusbar and statusbar.set then statusbar.set("Created tab: " .. newName) end
         elseif key == "w" then
-            local idxToClose = (splitScreen and activePane == 2) and rightTabIdx or activeTabIdx
-            closeTab(idxToClose)
+            closeTab(shownTabIdx())
         elseif key == "f" then
             if search and search.open then search.open(tab) end
             if autocomplete and autocomplete.close then autocomplete.close() end
@@ -768,12 +886,12 @@ function love.keypressed(key)
             if tab.selectAll then tab:selectAll() end
             if autocomplete and autocomplete.close then autocomplete.close() end
             if statusbar and statusbar.set then statusbar.set("Selected all") end
+        elseif key == "/" or key == "kp/" then
+            tab:toggleComment()
         elseif key == "right" then
-            activeTabIdx = (activeTabIdx % #tabs) + 1
-            if autocomplete and autocomplete.close then autocomplete.close() end
+            showTab((shownTabIdx() % #tabs) + 1)
         elseif key == "left" then
-            activeTabIdx = ((activeTabIdx - 2) % #tabs) + 1
-            if autocomplete and autocomplete.close then autocomplete.close() end
+            showTab(((shownTabIdx() - 2) % #tabs) + 1)
         end
         return
     end
@@ -794,15 +912,36 @@ function love.keypressed(key)
         ensureCursorVisible(tab)
         if autocomplete and autocomplete.close then autocomplete.close() end
     elseif key == "left" or key == "right" or key == "up" or key == "down" or key == "home" or key == "end" or key == "pageup" or key == "pagedown" then
+        autocomplete.close()
+
+        local selFrom, selTo = tab:getSelectionRange()
         if shift then
-            if not tab.selStart then tab.selStart = { x = tab.cx, y = tab.cy } end
+            -- An old click may have left a start point behind: begin from the cursor
+            if not selFrom then tab.selStart = { x = tab.cx, y = tab.cy } end
         else
-            if tab.clearSelection then tab:clearSelection() end
+            tab:clearSelection()
+        end
+
+        -- Up/Down remember the column while crossing shorter lines
+        if key ~= "up" and key ~= "down" and key ~= "pageup" and key ~= "pagedown" then
+            tab.goalCol = nil
+        elseif not tab.goalCol or tab.goalCx ~= tab.cx or tab.goalCy ~= tab.cy then
+            tab.goalCol = utf8.len(safeSub(tab.lines[tab.cy], 1, tab.cx - 1)) or (tab.cx - 1)
+        end
+        local function toGoalColumn()
+            sanitizeTab(tab)
+            local target = tab.lines[tab.cy]
+            local len = utf8.len(target) or #target
+            tab.cx = safeOffset(target, math.min(tab.goalCol, len) + 1) or (#target + 1)
+            tab.goalCx, tab.goalCy = tab.cx, tab.cy
         end
 
         local line = tab.lines[tab.cy] or ""
 
-        if key == "left" then
+        if selFrom and not shift and (key == "left" or key == "right") then
+            local edge = (key == "left") and selFrom or selTo
+            tab.cx, tab.cy = edge.x, edge.y
+        elseif key == "left" then
             if tab.cx > 1 then
                 tab.cx = safeOffset(line, -1, tab.cx) or 1
             elseif tab.cy > 1 then
@@ -821,17 +960,17 @@ function love.keypressed(key)
         elseif key == "up" then
             if tab.cy > 1 then
                 tab.cy = tab.cy - 1
-                sanitizeTab(tab)
-                tab.cx = snapUtf8(tab.lines[tab.cy], math.min(tab.cx, #(tab.lines[tab.cy] or "") + 1))
+                toGoalColumn()
             end
         elseif key == "down" then
             if tab.cy < #tab.lines then
                 tab.cy = tab.cy + 1
-                sanitizeTab(tab)
-                tab.cx = snapUtf8(tab.lines[tab.cy], math.min(tab.cx, #(tab.lines[tab.cy] or "") + 1))
+                toGoalColumn()
             end
         elseif key == "home" then
-            tab.cx = 1
+            -- First the start of the text, then column 1
+            local textStart = #line:match("^%s*") + 1
+            tab.cx = (tab.cx == textStart) and 1 or textStart
         elseif key == "end" then
             tab.cx = #line + 1
         elseif key == "pageup" or key == "pagedown" then
@@ -842,8 +981,7 @@ function love.keypressed(key)
             else
                 tab.cy = math.min(#tab.lines, tab.cy + pageStep)
             end
-            sanitizeTab(tab)
-            tab.cx = snapUtf8(tab.lines[tab.cy], math.min(tab.cx, #(tab.lines[tab.cy] or "") + 1))
+            toGoalColumn()
         end
 
         if shift then tab.selEnd = { x = tab.cx, y = tab.cy } end
@@ -861,8 +999,11 @@ local function drawPane(tab, offsetX, paneW, isFocused)
 
     local h = love.graphics.getHeight()
     local lineH = (codeFont and codeFont:getHeight() or 16) + 4
-    local topY = 45
+    local topY = TOP_Y
     local barH = (tabbar and tabbar.height) or 32
+    local gutterW, textStart = gutterMetrics(tab)
+    local x0 = offsetX + textStart - tab.scrollX -- where column 1 lands on screen
+    local states = tab:getLineStates(syntax)
 
     local selStart, selEnd = nil, nil
     if tab.getSelectionRange then
@@ -877,10 +1018,10 @@ local function drawPane(tab, offsetX, paneW, isFocused)
     love.graphics.rectangle("fill", offsetX, barH, paneW, h - barH - 34)
 
     love.graphics.setColor(0.10, 0.11, 0.14)
-    love.graphics.rectangle("fill", offsetX, barH, 50, h - barH - 34)
+    love.graphics.rectangle("fill", offsetX, barH, gutterW, h - barH - 34)
 
     love.graphics.setColor(0.18, 0.20, 0.26)
-    love.graphics.line(offsetX + 50, barH, offsetX + 50, h - 34)
+    love.graphics.line(offsetX + gutterW, barH, offsetX + gutterW, h - 34)
 
     -- CULLING: Scan ONLY lines within the window viewport
     local scrollY = tab.scrollY or 0
@@ -893,6 +1034,7 @@ local function drawPane(tab, offsetX, paneW, isFocused)
         local y = topY + (i - 1 - scrollY) * lineH
 
         if y + lineH >= barH and y <= h - 34 then
+            love.graphics.setScissor(offsetX, barH, paneW, h - barH - 34)
             -- Error indicator
             if tab.errorLine == i then
                 love.graphics.setColor(0.70, 0.15, 0.20, 0.35)
@@ -902,26 +1044,37 @@ local function drawPane(tab, offsetX, paneW, isFocused)
             -- Current active line subtle highlight
             if isFocused and tab.cy == i then
                 love.graphics.setColor(0.18, 0.20, 0.26, 0.4)
-                love.graphics.rectangle("fill", offsetX + 50, y, paneW - 50, lineH)
+                love.graphics.rectangle("fill", offsetX + gutterW, y, paneW - gutterW, lineH)
             end
+
+            -- Line numbers
+            if tab.cy == i then
+                love.graphics.setColor(0.85, 0.88, 0.95)
+            else
+                love.graphics.setColor(0.35, 0.38, 0.48)
+            end
+            love.graphics.printf(tostring(i), offsetX, y, gutterW - 6, "right")
+
+            -- Text scrolled sideways must not run over the line numbers
+            love.graphics.setScissor(offsetX + gutterW + 1, barH, paneW - gutterW - 1, h - barH - 34)
 
             -- Selection highlight
             if selStart and selEnd and i >= (selStart.y or 1) and i <= (selEnd.y or 1) then
                 local c1 = (i == selStart.y) and (selStart.x or 1) or 1
                 local c2 = (i == selEnd.y) and (selEnd.x or (#line + 1)) or (#line + 1)
-                local x1 = offsetX + 60 + safeWidth(codeFont, safeSub(line, 1, c1 - 1))
-                local x2 = offsetX + 60 + safeWidth(codeFont, safeSub(line, 1, c2 - 1))
+                local x1 = x0 + safeWidth(codeFont, safeSub(line, 1, c1 - 1))
+                local x2 = x0 + safeWidth(codeFont, safeSub(line, 1, c2 - 1))
 
                 love.graphics.setColor(0.25, 0.40, 0.70, 0.50)
                 love.graphics.rectangle("fill", x1, y, math.max(6, x2 - x1), lineH)
             end
 
             -- SEARCH HIGHLIGHTS (Immediate O(1) lookup for the current line only)
-            if search and search.visible and search.byRow then
+            if search.visible and tab == search.targetTab then
                 local rowMatches = search.byRow[i]
                 if rowMatches then
                     for _, m in ipairs(rowMatches) do
-                        local xMatch = offsetX + 60 + safeWidth(codeFont, safeSub(line, 1, m.col - 1))
+                        local xMatch = x0 + safeWidth(codeFont, safeSub(line, 1, m.col - 1))
                         local wMatch = safeWidth(codeFont, safeSub(line, m.col, m.col + m.len - 1))
                         if m.idx == search.matchIdx then
                             love.graphics.setColor(0.95, 0.70, 0.15, 0.85)
@@ -934,27 +1087,19 @@ local function drawPane(tab, offsetX, paneW, isFocused)
                 end
             end
 
-            -- Line numbers
-            if tab.cy == i then
-                love.graphics.setColor(0.85, 0.88, 0.95)
-            else
-                love.graphics.setColor(0.35, 0.38, 0.48)
-            end
-            love.graphics.printf(tostring(i), offsetX + 4, y, 40, "right")
-
             -- Syntax text (aware of tab.mode: lua, luau, kotlin)
             love.graphics.setColor(1, 1, 1)
             local coloredText = line
             if syntax and syntax.highlightSyntax then
-                local ok, res = pcall(syntax.highlightSyntax, line, tab.mode)
+                local ok, res = pcall(syntax.highlightSyntax, line, tab.mode, states[i])
                 if ok and res then coloredText = res end
             end
-            love.graphics.print(coloredText, offsetX + 60, y)
+            love.graphics.print(coloredText, x0, y)
         end
     end
 
     -- Cursor
-    if isFocused and math.floor(love.timer.getTime() * 2) % 2 == 0 then
+    if isFocused and not Terminal.focused and math.floor(love.timer.getTime() * 2) % 2 == 0 then
         local line = tab.lines[tab.cy] or ""
         local cx = tab.cx or 1
         local before = safeSub(line, 1, math.max(0, cx - 1))
@@ -963,11 +1108,13 @@ local function drawPane(tab, offsetX, paneW, isFocused)
         local cursorY = topY + (cy - 1 - scrollY) * lineH
 
         love.graphics.setColor(0.30, 0.85, 1.0, 1.0)
-        love.graphics.rectangle("fill", offsetX + 60 + safeWidth(codeFont, before), cursorY, 2, lineH - 2)
+        love.graphics.rectangle("fill", x0 + safeWidth(codeFont, before), cursorY, 2, lineH - 2)
     end
 
     love.graphics.setScissor()
 end
+
+local lastRenderError = nil
 
 function love.draw()
     local ok, err = pcall(function()
@@ -977,6 +1124,7 @@ function love.draw()
         local barH = (tabbar and tabbar.height) or 32
 
         love.graphics.clear(0.16, 0.17, 0.19)
+        love.graphics.setFont(codeFont)
 
         if splitScreen then
             local halfW = math.floor(w / 2)
@@ -989,20 +1137,22 @@ function love.draw()
             drawPane(tabs[activeTabIdx], 0, w, true)
         end
 
-        local currentIdx = (splitScreen and activePane == 2) and rightTabIdx or activeTabIdx
-        local acX = (splitScreen and activePane == 2) and math.floor(w / 2) or 0
 
-        if search and search.draw then search.draw(codeFont) end
-        if autocomplete and autocomplete.draw then autocomplete.draw(codeFont, activeTab, acX) end
-        if tabbar and tabbar.draw then tabbar.draw(codeFont, tabs, currentIdx) end
-        if statusbar and statusbar.draw then statusbar.draw(codeFont, activeTab, runner and runner.isRunningRojo, runner and runner.rojoPort) end
-        if help and help.draw then help.draw(codeFont) end
-        if Terminal and Terminal.draw then Terminal.draw() end
+        if autocomplete and autocomplete.draw then autocomplete.draw(codeFont, activeTab, activeTextX(activeTab)) end
+        love.graphics.setFont(uiFont)
+        if search and search.draw then search.draw(uiFont) end
+        if tabbar and tabbar.draw then tabbar.draw(uiFont, tabs, shownTabIdx()) end
+        if statusbar and statusbar.draw then statusbar.draw(uiFont, activeTab, runner and runner.isRunningRojo, runner and runner.rojoPort) end
+        if Terminal and Terminal.draw then Terminal.draw(codeFont, uiFont) end
+        if help and help.draw then help.draw(uiFont) end
     end)
 
     if not ok then
-        local logLine = os.date("%Y-%m-%d %H:%M:%S") .. " [RENDER ERROR]: " .. tostring(err) .. "\n"
-        pcall(love.filesystem.append, "ide_render_errors.log", logLine)
+        if err ~= lastRenderError then -- once per error, not once per frame
+            lastRenderError = err
+            local logLine = os.date("%Y-%m-%d %H:%M:%S") .. " [RENDER ERROR]: " .. tostring(err) .. "\n"
+            pcall(love.filesystem.append, "ide_render_errors.log", logLine)
+        end
         love.graphics.setScissor()
         love.graphics.setColor(0.85, 0.15, 0.15, 0.95)
         love.graphics.rectangle("fill", 0, love.graphics.getHeight() - 28, love.graphics.getWidth(), 28)
@@ -1015,7 +1165,18 @@ end
 -- GLOBAL ERROR HANDLER
 -- -------------------------------------------------------------------------
 
+-- The main loop without love.load, so the open tabs stay as they were
+local function resumeLoop()
+    local load = love.load
+    love.load = nil
+    local loop = love.run()
+    love.load = load
+    return loop
+end
+
 function love.errorhandler(msg)
+    pcall(drafts.save, tabs)
+    local resumed = nil
     local errString = tostring(msg or "Unknown error")
     local traceback = debug.traceback("Captured Error: " .. errString, 2)
 
@@ -1024,15 +1185,24 @@ function love.errorhandler(msg)
     end
 
     return function()
+        if resumed then
+            local ok, result = xpcall(resumed, debug.traceback)
+            if ok then return result end
+            traceback, resumed = "Captured Error: " .. tostring(result), nil
+            pcall(drafts.save, tabs)
+        end
+
         love.event.pump()
         for e, a in love.event.poll() do
             if e == "quit" or (e == "keypressed" and a == "escape") then
+                pcall(runner.shutdown)
                 return 1
             elseif e == "keypressed" and a == "r" then
-                if love.load then pcall(love.load) end
+                resumed = resumeLoop()
                 return
             end
         end
+        love.timer.sleep(0.01)
 
         local w = love.graphics.getWidth()
         local h = love.graphics.getHeight()
@@ -1047,7 +1217,7 @@ function love.errorhandler(msg)
         love.graphics.printf(traceback, 30, 65, w - 60, "left")
 
         love.graphics.setColor(0.35, 0.85, 0.45)
-        love.graphics.printf("[R] Reload IDE     [ESC] Quit (Traceback copied to clipboard)", 30, h - 45, w - 60,
+        love.graphics.printf("[R] Back to the editor     [ESC] Quit (Traceback copied to clipboard)", 30, h - 45, w - 60,
         "center")
 
         love.graphics.present()

@@ -1,121 +1,154 @@
+-- =========================================================================
+-- FORMATTER.LUA - Re-indents Lua code without touching string contents
+-- =========================================================================
 local Formatter = {}
 
 local INDENT_UNIT = "    "
 
-local function stripStringsAndComments(line)
-    local out = {}
-    local i, len = 1, #line
-    while i <= len do
-        local ch = line:sub(i, i)
-        local two = line:sub(i, i + 1)
+local OPENERS = { ["function"] = true, ["then"] = true, ["do"] = true, ["repeat"] = true }
+local CLOSERS = { ["end"] = true, ["until"] = true, ["elseif"] = true, ["else"] = true }
+local HEADS = { ["if"] = "then", ["elseif"] = "then", ["while"] = "do", ["for"] = "do" }
 
-        if two == "--" then
-            break -- rest of the line is a comment
-        elseif ch == '"' or ch == "'" then
-            local delim = ch
+-- A line that begins with one of these continues the previous one
+local function startsWithOperator(code)
+    if code:match("^and%f[^%w_]") or code:match("^or%f[^%w_]") then return true end
+    if code:match("^%-%-") or code:match("^::") or code:match("^%.%.%.") then return false end
+    return code:match("^[%+%-%*/%%%^<>%.:]") ~= nil or code:match("^[=~]=") ~= nil
+end
+
+-- Reads one line starting in "state" (nil, or the text that closes an open
+-- string/comment). Returns the structural tokens, the new state and whether
+-- the last piece of code asks for a continuation on the next line.
+local function scan(line, state)
+    local tokens = {}
+    local i, len = 1, #line
+    local continues = nil
+
+    if state then
+        if state == '"' or state == "'" then
+            i = 0 -- the quote scanner below starts at i + 1
+        else
+            local _, e = line:find(state, 1, true)
+            if not e then return tokens, state, nil end
+            i, state = e + 1, nil
+        end
+    end
+
+    while i <= len do
+        local c = state or line:sub(i, i)
+        if c == '"' or c == "'" then
+            state = c
             i = i + 1
             while i <= len do
-                if line:sub(i, i) == "\\" then
+                local s = line:sub(i, i)
+                if s == "\\" then
+                    if line:match("^\\z%s*$", i) then i = len + 1; break end
                     i = i + 2
-                elseif line:sub(i, i) == delim then
-                    i = i + 1
+                elseif s == c then
+                    state = nil
                     break
                 else
                     i = i + 1
                 end
             end
-            table.insert(out, " ")
+            if state then
+                -- Only a trailing backslash (or \z) carries a string to the next line
+                local slashes = #line:match("(\\*)$")
+                if slashes % 2 == 0 and not line:match("\\z%s*$") then state = nil end
+                return tokens, state, false
+            end
+            i = i + 1
+            tokens[#tokens + 1] = "other"
+            continues = false
+        elseif line:match("^%-%-", i) then
+            local eq = line:match("^%-%-%[(=*)%[", i)
+            if not eq then break end
+            local closer = "]" .. eq .. "]"
+            local _, e = line:find(closer, i + 4 + #eq, true)
+            if not e then return tokens, closer, continues end
+            i = e + 1
+        elseif line:match("^%[=*%[", i) then
+            local eq = line:match("^%[(=*)%[", i)
+            local closer = "]" .. eq .. "]"
+            local _, e = line:find(closer, i + 2 + #eq, true)
+            tokens[#tokens + 1] = "other"
+            continues = false
+            if not e then return tokens, closer, false end
+            i = e + 1
+        elseif c:match("[%a_]") then
+            local word = line:match("^[%w_]+", i)
+            tokens[#tokens + 1] = word
+            continues = (word == "and" or word == "or" or word == "not")
+            i = i + #word
+        elseif c:match("%s") then
+            i = i + 1
         else
-            table.insert(out, ch)
+            tokens[#tokens + 1] = c
+            continues = c:match("[=%+%-%*/%%%^<]") ~= nil or (c == "." and line:match("^%.%.%s*$", i - 1) ~= nil)
             i = i + 1
         end
     end
-    return table.concat(out)
+    return tokens, nil, continues
 end
 
--- Counts block openings and closings in the already cleaned line
-local function countDelta(clean)
-    local opens, closes = 0, 0
-
-    -- Keywords that open a block
-    for word in clean:gmatch("[%a_][%w_]*") do
-        if word == "function" or word == "then" or word == "do" or word == "repeat" then
-            opens = opens + 1
-        elseif word == "end" or word == "until" then
-            closes = closes + 1
-        end
-    end
-
-    -- Table braces { and }
-    for _ in clean:gmatch("{") do opens = opens + 1 end
-    for _ in clean:gmatch("}") do closes = closes + 1 end
-
-    return opens, closes
-end
-
--- Receives a list of lines (table) and returns a new indented list
+-- Receives a list of lines and returns a new, re-indented list
 function Formatter.formatLines(lines)
     if type(lines) ~= "table" then return {} end
 
     local result = {}
-    local level = 0
-    local inLongBlock = false
+    local stack = {} -- open blocks/brackets, each with the indent of its first line
+    local heads = {} -- if/while/for still waiting for their then/do
+    local state = nil
+    local continues = false
 
     for _, rawLine in ipairs(lines) do
         local line = tostring(rawLine or ""):gsub("\r", "")
+        local startedInside = state ~= nil
+        local tokens, newState, lineContinues = scan(line, state)
+        local trimmed = line:match("^%s*(.*)$")
+        if not newState then trimmed = trimmed:match("^(.-)%s*$") end
 
-        -- Preserves multiline blocks [[ ... ]] without changing internal indentation
-        if inLongBlock then
-            table.insert(result, line)
-            if line:find("%]%]") then
-                inLongBlock = false
-            end
+        local top = stack[#stack]
+        local indent = top and top + 1 or 0
+        local first = tokens[1]
+        local closes = first and (CLOSERS[first] or first == ")" or first == "]" or first == "}")
+        if closes then
+            indent = top or 0
+        elseif continues or startsWithOperator(trimmed) then
+            indent = indent + 1
+        end
+
+        if startedInside then
+            table.insert(result, line) -- inside a long string/comment: hands off
+        elseif trimmed == "" then
+            table.insert(result, "")
         else
-            local trimmed = line:match("^%s*(.-)%s*$")
+            table.insert(result, INDENT_UNIT:rep(indent) .. trimmed)
+        end
 
-            if trimmed == "" then
-                table.insert(result, "")
-            else
-                local clean = stripStringsAndComments(trimmed)
-
-                -- Checks if the line starts by closing a block (end, until, else, elseif, })
-                local startsWithCloser =
-                clean:match("^end%f[^%w_]") or
-                clean:match("^until%f[^%w_]") or
-                clean:match("^else%f[^%w_]") or
-                clean:match("^elseif%f[^%w_]") or
-                clean:match("^}")
-
-                if startsWithCloser then
-                    level = math.max(0, level - 1)
+        for _, tok in ipairs(tokens) do
+            if CLOSERS[tok] or tok == ")" or tok == "]" or tok == "}" then
+                local popped = table.remove(stack) or 0
+                if tok == "else" then
+                    stack[#stack + 1] = popped
+                elseif tok == "elseif" then
+                    heads[#heads + 1] = { closer = "then", indent = popped }
                 end
-
-                -- Applies the calculated indentation for the current line
-                table.insert(result, string.rep(INDENT_UNIT, level) .. trimmed)
-
-                -- Calculates the level for the next line
-                local opens, closes = countDelta(clean)
-
-                -- If the line started with else/elseif/end/until/}, that closing was already subtracted above
-                if startsWithCloser then
-                    if clean:match("^else%f[^%w_]") or clean:match("^elseif%f[^%w_]") then
-                        -- else/elseif reopens the block immediately (elseif already has "then" counted in opens)
-                        if clean:match("^else%f[^%w_]") then
-                            opens = opens + 1
-                        end
-                    else
-                        closes = math.max(0, closes - 1)
-                    end
-                end
-
-                level = math.max(0, level + opens - closes)
-
-                -- Detects the start of a long string/comment [[ without closing on the same line
-                if trimmed:find("%[%[") and not trimmed:find("%]%]") then
-                    inLongBlock = true
+            elseif HEADS[tok] then
+                heads[#heads + 1] = { closer = HEADS[tok], indent = indent }
+            elseif OPENERS[tok] or tok == "(" or tok == "[" or tok == "{" then
+                local head = heads[#heads]
+                if head and head.closer == tok then
+                    table.remove(heads)
+                    stack[#stack + 1] = head.indent
+                else
+                    stack[#stack + 1] = indent
                 end
             end
         end
+
+        if lineContinues ~= nil then continues = lineContinues end
+        state = newState
     end
 
     return result

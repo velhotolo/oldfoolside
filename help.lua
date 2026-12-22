@@ -8,7 +8,7 @@ local leftSections = {
         title = "FILES & TABS",
         items = {
             { "Ctrl + O",          "Open file (or Drag & Drop)" },
-            { "Ctrl + S",          "Save current tab" },
+            { "Ctrl + S",          "Save and re-indent (.lua)" },
             { "Ctrl + T",          "New tab" },
             { "Ctrl + R",          "Rename current tab" },
             { "Ctrl + W",          "Close tab (or click 'x')" },
@@ -16,8 +16,8 @@ local leftSections = {
             { "F2",                "Toggle split-screen" },
             { "F3",                "Toggle terminal" },
             { "F4",                "Switch mode (Lua/Luau/Kt)" },
-            { "F5",                "Run / Rojo Sync (Roblox)" },
-            { "Shift + F5",        "Stop Rojo live-sync" },
+            { "F5",                "Run project / Rojo Sync" },
+            { "Shift + F5",        "Stop what is running" },
             { "F6",                "Open/Init Roblox Rojo folder" },
             { "F7",                "Run .lua directly in Terminal" },
         }
@@ -29,7 +29,7 @@ local leftSections = {
             { "Enter",         "Next match" },
             { "Shift + Enter", "Previous match" },
             { "Up / Down",     "Navigate autocomplete" },
-            { "Tab",           "Accept autocomplete" },
+            { "Tab / Enter",   "Accept autocomplete" },
         }
     }
 }
@@ -47,18 +47,27 @@ local rightSections = {
             { "Ctrl + V",        "Paste" },
             { "Ctrl + A",        "Select all" },
             { "Ctrl + D",        "Duplicate line" },
+            { "Ctrl + /",        "Comment / uncomment" },
             { "Home / End",      "Start / end of line" },
             { "PageUp / PageDn", "Scroll page up / down" },
-            { "Delete",          "Delete forward" },
             { "Shift + Arrows",  "Select text" },
-            { "Mouse Drag",      "Select text" },
+            { "Double click",    "Select word" },
+            { "Shift + wheel",   "Scroll sideways" },
+        }
+    },
+    {
+        title = "TERMINAL",
+        items = {
+            { "Click",           "Focus terminal / editor" },
+            { "Ctrl + C",        "Stop the command" },
+            { "Click on error",  "Go to file and line" },
         }
     },
     {
         title = "GENERAL",
         items = {
             { "F1",  "Toggle this help" },
-            { "Esc", "Close overlay / Quit IDE" },
+            { "Esc", "Close overlay / twice: quit" },
         }
     }
 }
@@ -111,7 +120,7 @@ function help.draw(codeFont)
     local h = love.graphics.getHeight()
 
     love.graphics.setFont(codeFont)
-    local lineH = codeFont:getHeight() + 6
+    local lineH = codeFont:getHeight() + 4
     local padX = 32
     local padTop = 22
     local headerH = lineH + 18

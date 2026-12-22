@@ -1,8 +1,15 @@
--- Autocomplete popup powered by language keywords, standard libraries, and macros
+-- Autocomplete popup powered by language keywords, standard libraries, and the
+-- words already used in the file
+local syntax = require("syntax")
+
+local MAX_SUGGESTIONS = 8
+local SCAN_LINES = 1500 -- lines read above and below the cursor
+
 local autocomplete = {
     suggestions = {},
     selectedIdx = 1,
-    prefix = ""
+    prefix = "",
+    exact = false -- what was typed is already a complete word
 }
 
 -- Returns true if the autocomplete dropdown currently has suggestions to display
@@ -15,6 +22,22 @@ function autocomplete.close()
     autocomplete.suggestions = {}
     autocomplete.selectedIdx = 1
     autocomplete.prefix = ""
+    autocomplete.exact = false
+end
+
+local function startsWith(word, lowerPrefix)
+    return string.sub(string.lower(word), 1, #lowerPrefix) == lowerPrefix
+end
+
+-- Adds identifiers from the file itself, skipping the one being typed
+local function addFileWords(tab, prefix, add)
+    local lowerPrefix = string.lower(prefix)
+    for row = math.max(1, tab.cy - SCAN_LINES), math.min(#tab.lines, tab.cy + SCAN_LINES) do
+        for word, stop in string.gmatch(tab.lines[row], "([%a_][%w_]+)()") do
+            local isCursorWord = (row == tab.cy and stop == tab.cx)
+            if not isCursorWord and startsWith(word, lowerPrefix) then add(word, prefix) end
+        end
+    end
 end
 
 -- Scans the word before the cursor and populates up to 8 matching suggestions
@@ -25,22 +48,37 @@ function autocomplete.update(tab, dict)
     local before = string.sub(line, 1, tab.cx - 1)
     local prefix = string.match(before, "[%w_%.]+$")
 
-    if not prefix or #prefix < 2 then return end
+    if not prefix or #prefix < 2 or prefix:match("^[%d%.]") then return end
 
-    local wordList = dict.dictionary or dict.words or dict
-    local lowerPrefix = string.lower(prefix)
+    local state = tab:getLineStates(syntax)[tab.cy]
+    if syntax.kindAt(line, tab.mode, state, tab.cx - 1) ~= "code" then return end
 
-    for _, word in ipairs(wordList) do
-        if type(word) == "string" and word ~= prefix then
-            if string.sub(string.lower(word), 1, #lowerPrefix) == lowerPrefix then
-                table.insert(autocomplete.suggestions, word)
-                if #autocomplete.suggestions >= 8 then break end
-            end
+    local seen, exact = {}, false
+    local function add(word, typed)
+        if word == typed then
+            exact = true
+        elseif not seen[word] and #autocomplete.suggestions < MAX_SUGGESTIONS then
+            seen[word] = true
+            table.insert(autocomplete.suggestions, word)
         end
+    end
+
+    local lowerPrefix = string.lower(prefix)
+    for _, word in ipairs(dict.words[tab.mode] or dict.words.lua) do
+        if startsWith(word, lowerPrefix) then add(word, prefix) end
+    end
+
+    -- "player.na" is not in any library: complete only what follows the dot
+    if #autocomplete.suggestions == 0 and not exact and prefix:find(".", 1, true) then
+        prefix = prefix:match("[^%.]*$")
+    end
+    if #prefix >= 2 and not prefix:find(".", 1, true) then
+        addFileWords(tab, prefix, add)
     end
 
     if #autocomplete.suggestions > 0 then
         autocomplete.prefix = prefix
+        autocomplete.exact = exact
         autocomplete.selectedIdx = 1
     end
 end
@@ -64,7 +102,7 @@ function autocomplete.accept(tab)
 
     tab.lines[tab.cy] = before .. choice .. after
     tab.cx            = startCol + #choice
-    tab:checkErrors()
+    tab:requestErrorCheck()
     tab:saveHistory()
 
     autocomplete.close()
@@ -72,7 +110,8 @@ function autocomplete.accept(tab)
 end
 
 -- Renders the autocomplete suggestion box anchored near the cursor
-function autocomplete.draw(font, tab, offsetX)
+-- textX is where column 1 of the text is on screen (gutter and scroll included)
+function autocomplete.draw(font, tab, textX)
     if not autocomplete.isOpen() then return end
 
     local winW, winH = love.graphics.getDimensions()
@@ -86,7 +125,7 @@ function autocomplete.draw(font, tab, offsetX)
     end
     local boxH = #autocomplete.suggestions * lineH + 8
 
-    local boxX = (offsetX or 0) + 60 + font:getWidth(before)
+    local boxX = (textX or 60) + font:getWidth(before)
     boxX = math.max(8, math.min(boxX, winW - boxW - 8))
 
     -- Place below cursor by default; flip above cursor if close to the status bar
