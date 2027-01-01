@@ -707,6 +707,18 @@ function love.keypressed(key, _, isRepeat)
             if statusbar and statusbar.set then statusbar.set(msg, not ok) end
         end
         return
+    elseif key == "f8" then
+        if runner and runner.buildCSharp then
+            local ok, msg = runner.buildCSharp(tabs, Terminal.cwd, getActiveTab(), Terminal, statusbar, shift)
+            if statusbar and statusbar.set then statusbar.set(msg, not ok) end
+        end
+        return
+    elseif key == "f9" then
+        if runner and runner.openMgcbEditor then
+            local ok, msg = runner.openMgcbEditor(Terminal.cwd, getActiveTab(), Terminal, statusbar)
+            if statusbar and statusbar.set then statusbar.set(msg, not ok) end
+        end
+        return
     end
 
     if key == "f4" then

@@ -704,4 +704,127 @@ function runner.update(tabs, Terminal, statusbar)
     end
 end
 
+
+-- ============================================================================
+-- C# / MONOGAME EXTRA COMMANDS (F8 Build, Shift+F8 Clean, F9 MGCB Editor)
+-- ============================================================================
+local function resolveCSharpProject(tabs, projectDir, activeTab, Terminal, saveFirst)
+    local dotnetBin = findDotnetBin()
+    if not dotnetBin then
+        return nil, nil, "'dotnet' SDK not found! Install .NET SDK to build/run C# & MonoGame."
+    end
+
+    local startDir = projectDir
+    if activeTab then
+        if saveFirst and isCSharpTab(activeTab) then
+            local okActive, activePath = activeTab:save(projectDir, false)
+            if not okActive then
+                return nil, nil, "Failed to save: " .. tostring(activePath)
+            end
+            activeTab.errorLine = nil
+            activeTab.errorMsg = nil
+            startDir = (activePath or activeTab.filepath or ""):match("^(.*)[/\\][^/\\]+$") or projectDir
+        elseif activeTab.filepath then
+            startDir = activeTab.filepath:match("^(.*)[/\\][^/\\]+$") or projectDir
+        end
+    end
+
+    local csprojDir = findCsprojDir(startDir) or findCsprojDir(projectDir)
+    if not csprojDir then
+        if Terminal and Terminal.open then
+            Terminal.open(startDir, false)
+            Terminal.addLine("[C#] No .csproj found in " .. startDir .. " (or parent folders).")
+            Terminal.addLine("[C#] Tip: create a MonoGame project with: dotnet new mgdesktopgl")
+        end
+        return nil, nil, "No .csproj found! Create one in Terminal (F3): dotnet new mgdesktopgl"
+    end
+
+    if saveFirst and tabs then
+        for _, tab in ipairs(tabs) do
+            if isCSharpTab(tab) and tab ~= activeTab then
+                if tab.filepath and tab.filepath:sub(1, #csprojDir + 1) == csprojDir .. "/" and tab:isModified() then
+                    local ok, err = tab:save(csprojDir, false)
+                    if not ok then return nil, nil, "Failed to save: " .. tostring(err) end
+                end
+                tab.errorLine = nil
+                tab.errorMsg = nil
+            end
+        end
+    end
+
+    return dotnetBin, csprojDir, nil
+end
+
+function runner.buildCSharp(tabs, projectDir, activeTab, Terminal, statusbar, isClean)
+    local dotnetBin, csprojDir, err = resolveCSharpProject(tabs, projectDir, activeTab, Terminal, not isClean)
+    if not dotnetBin then return false, err end
+
+    local subcmd = isClean and "clean" or "build"
+    if runner.gameJob then jobs.stop(runner.gameJob) end
+    Terminal.setWorkingDir(csprojDir)
+    Terminal.open(csprojDir, false)
+    Terminal.addLine("=== DOTNET " .. subcmd:upper() .. " (" .. csprojDir .. ") ===")
+
+    local marked = false
+    runner.gameJob = jobs.start({
+        cwd = csprojDir,
+        cmd = (jobs.hasProgram("stdbuf") and "stdbuf -oL -eL " or "") .. sq(dotnetBin) .. " " .. subcmd,
+        onLine = function(line)
+            Terminal.addLine(line)
+            if not isClean and not marked and markCSharpError(line, tabs, Terminal, statusbar) then
+                marked = true
+            end
+        end,
+        onDone = function(code, stopped)
+            if code == 127 then
+                statusbar.set("'dotnet' was not found in PATH.", true)
+            elseif not stopped and not marked then
+                if code == 0 then
+                    statusbar.set("dotnet " .. subcmd .. " succeeded!", false)
+                else
+                    statusbar.set("dotnet " .. subcmd .. " failed (exit code " .. code .. ")", true)
+                end
+            end
+        end,
+    })
+    return true, "Running dotnet " .. subcmd .. " (" .. csprojDir .. ")..."
+end
+
+function runner.openMgcbEditor(projectDir, activeTab, Terminal, statusbar)
+    local dotnetBin, csprojDir, err = resolveCSharpProject(nil, projectDir, activeTab, Terminal, false)
+    if not dotnetBin then return false, err end
+
+    -- Locate Content/Content.mgcb or any .mgcb inside the project
+    local mgcbPath = csprojDir .. "/Content/Content.mgcb"
+    if not fileExists(mgcbPath) then
+        local h = io.popen("find " .. sq(csprojDir) .. " -maxdepth 3 -name '*.mgcb' 2>/dev/null | head -n 1")
+        if h then
+            local found = (h:read("*l") or ""):gsub("%s+$", "")
+            h:close()
+            if found ~= "" then mgcbPath = found else mgcbPath = nil end
+        else
+            mgcbPath = nil
+        end
+    end
+
+    Terminal.setWorkingDir(csprojDir)
+    Terminal.open(csprojDir, false)
+    Terminal.addLine("=== MONOGAME MGCB CONTENT EDITOR (" .. csprojDir .. ") ===")
+
+    local arg = mgcbPath and (" " .. sq(mgcbPath)) or ""
+    local launchCmd = sq(dotnetBin) .. " mgcb-editor" .. arg .. " || mgcb-editor" .. arg
+    jobs.start({
+        cwd = csprojDir,
+        cmd = launchCmd,
+        onLine = function(line) Terminal.addLine(line) end,
+        onDone = function(code, stopped)
+            if not stopped and code ~= 0 then
+                Terminal.addLine("[MGCB] Tip: run 'dotnet tool restore' in " .. csprojDir .. " if mgcb-editor is not installed.")
+                statusbar.set("mgcb-editor exited (code " .. code .. ") — check Terminal (F3)", true)
+            end
+        end,
+    })
+    return true, "Launching MonoGame MGCB Editor..."
+end
+
 return runner

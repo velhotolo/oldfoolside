@@ -126,6 +126,14 @@ local csharpWords = {
     "SpriteEffects.None", "SpriteEffects.FlipHorizontally", "SpriteEffects.FlipVertically",
     "SpriteSortMode.Deferred", "BlendState.AlphaBlend", "SamplerState.PointClamp",
     "ElapsedGameTime.TotalSeconds", "IsMouseVisible", "Window.Title",
+    "Viewport", "GraphicsDevice.Viewport", "SpriteFont.MeasureString", "Texture2D.FromStream",
+    "GamePad.GetState", "GamePadState", "PlayerIndex.One",
+    "BasicEffect", "VertexPositionColor", "VertexPositionTexture",
+    "DepthStencilState.Default", "RasterizerState.CullNone",
+    "MathHelper.Pi", "MathHelper.PiOver2", "MathHelper.PiOver4",
+    "Color.Transparent", "Color.DarkSlateGray", "Color.Yellow", "Color.Orange", "Color.Purple",
+    "System.Linq", "System.IO", "System.Text", "System.Collections.Generic",
+    "StringBuilder", "Action", "Func", "Task", "event", "delegate",
 }
 
 local words = {
@@ -225,6 +233,36 @@ local macros = {
     },
     ["mg_draw"]      = { "_spriteBatch.Begin(samplerState: SamplerState.PointClamp);", "    ", "_spriteBatch.End();" },
     ["mg_key"]       = { "var ks = Keyboard.GetState();", "if (ks.IsKeyDown(Keys.Escape)) Exit();" },
+    ["mg_load"]      = { 'Texture2D tex = Content.Load<Texture2D>("sprite");' },
+    ["mg_font"]      = { 'SpriteFont font = Content.Load<SpriteFont>("font");', '_spriteBatch.DrawString(font, "Hello", new Vector2(16, 16), Color.White);' },
+    ["mg_sfx"]       = { 'SoundEffect sfx = Content.Load<SoundEffect>("hit");', "sfx.Play();" },
+    ["mg_dt"]        = { "float dt = (float)gameTime.ElapsedGameTime.TotalSeconds;" },
+    ["mg_rect"]      = { "var rect = new Rectangle(x, y, width, height);" },
+    ["mg_pixel"]     = {
+        "Texture2D pixel = new Texture2D(GraphicsDevice, 1, 1);",
+        "pixel.SetData(new[] { Color.White });",
+    },
+    ["mg_input"]     = {
+        "private KeyboardState _ks, _prevKs;",
+        "private bool IsKeyPressed(Keys k) => _ks.IsKeyDown(k) && _prevKs.IsKeyUp(k);",
+    },
+    ["mg_mouse"]     = {
+        "var ms = Mouse.GetState();",
+        "bool clicked = ms.LeftButton == ButtonState.Pressed && rect.Contains(ms.Position);",
+    },
+    ["mg_grid"]      = {
+        "for (int y = 0; y < mapHeight; y++)",
+        "{",
+        "    for (int x = 0; x < mapWidth; x++)",
+        "    {",
+        "        ",
+        "    }",
+        "}",
+    },
+    ["cs_struct"]    = { "public struct Name", "{", "    ", "}" },
+    ["cs_enum"]      = { "public enum Name", "{", "    None,", "}" },
+    ["cs_record"]    = { "public record Name(int Id, string Title);" },
+    ["cs_try"]       = { "try", "{", "    ", "}", "catch (Exception ex)", "{", "    Console.WriteLine(ex.Message);", "}" },
 }
 
 -- In Kotlin tabs the short names expand to the Kotlin versions
@@ -237,7 +275,11 @@ local kotlinAliases = {
 local csharpAliases = {
     main = "cs_main", class = "cs_class", ["if"] = "cs_if", ["for"] = "cs_for",
     foreach = "cs_foreach", ["while"] = "cs_while", switch = "cs_switch",
-    prop = "cs_prop", cw = "cs_cw",
+    prop = "cs_prop", cw = "cs_cw", struct = "cs_struct", enum = "cs_enum",
+    record = "cs_record", ["try"] = "cs_try",
+    load = "mg_load", font = "mg_font", sfx = "mg_sfx", dt = "mg_dt",
+    rect = "mg_rect", pixel = "mg_pixel", input = "mg_input", mouse = "mg_mouse",
+    grid = "mg_grid",
 }
 
 local function getMacro(word, mode)

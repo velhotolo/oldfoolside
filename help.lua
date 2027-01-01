@@ -20,6 +20,8 @@ local leftSections = {
             { "Shift + F5",        "Stop what is running" },
             { "F6",                "Open/Init Roblox Rojo folder" },
             { "F7",                "Run .lua directly in Terminal" },
+            { "F8 / Shift+F8",     "C# dotnet build / dotnet clean" },
+            { "F9",                "Open MonoGame MGCB Editor" },
         }
     },
     {
