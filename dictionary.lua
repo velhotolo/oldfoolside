@@ -90,10 +90,49 @@ local function join(...)
     return out
 end
 
+
+local csharpWords = {
+    -- C# Keywords & Types
+    "using", "namespace", "class", "struct", "record", "interface", "enum",
+    "public", "private", "protected", "internal", "static", "readonly", "const",
+    "sealed", "abstract", "virtual", "override", "partial", "async", "await",
+    "var", "void", "new", "ref", "out", "in", "params", "return", "break", "continue",
+    "if", "else", "switch", "case", "default", "for", "foreach", "while", "do",
+    "try", "catch", "finally", "throw", "true", "false", "null", "this", "base",
+    "bool", "byte", "char", "decimal", "double", "float", "int", "long", "short",
+    "object", "string", "List", "Dictionary", "HashSet", "Queue", "Stack", "Random",
+    "Console.WriteLine", "Console.ReadLine", "Math.Clamp", "MathF.Sin", "MathF.Cos",
+    "MathF.Sqrt", "MathF.Abs", "MathF.Floor", "MathF.Ceiling",
+
+    -- MonoGame / XNA Framework
+    "Microsoft.Xna.Framework",
+    "Microsoft.Xna.Framework.Graphics",
+    "Microsoft.Xna.Framework.Input",
+    "Microsoft.Xna.Framework.Audio",
+    "Microsoft.Xna.Framework.Media",
+    "Game", "GameTime", "Initialize", "LoadContent", "Update", "Draw", "Exit",
+    "GraphicsDeviceManager", "GraphicsDevice", "GraphicsDevice.Clear",
+    "SpriteBatch", "SpriteBatch.Begin", "SpriteBatch.Draw", "SpriteBatch.DrawString", "SpriteBatch.End",
+    "Texture2D", "SpriteFont", "RenderTarget2D", "Content.Load", "Content.RootDirectory",
+    "SoundEffect", "Song", "MediaPlayer.Play", "MediaPlayer.Stop", "MediaPlayer.IsRepeating",
+    "Vector2", "Vector2.Zero", "Vector2.One", "Vector2.Normalize", "Vector2.Distance",
+    "Vector3", "Vector4", "Point", "Rectangle", "Color", "Color.White", "Color.Black",
+    "Color.CornflowerBlue", "Color.Red", "Color.Green", "Color.Blue", "Color.Gold",
+    "Matrix", "MathHelper.Clamp", "MathHelper.Lerp", "MathHelper.ToRadians",
+    "Keyboard.GetState", "KeyboardState", "IsKeyDown", "IsKeyUp", "Keys",
+    "Keys.W", "Keys.A", "Keys.S", "Keys.D", "Keys.Up", "Keys.Down", "Keys.Left", "Keys.Right",
+    "Keys.Space", "Keys.Enter", "Keys.Escape",
+    "Mouse.GetState", "MouseState", "ButtonState.Pressed", "ButtonState.Released",
+    "SpriteEffects.None", "SpriteEffects.FlipHorizontally", "SpriteEffects.FlipVertically",
+    "SpriteSortMode.Deferred", "BlendState.AlphaBlend", "SamplerState.PointClamp",
+    "ElapsedGameTime.TotalSeconds", "IsMouseVisible", "Window.Title",
+}
+
 local words = {
     lua    = join(luaWords, loveWords),
     luau   = join(luaWords, luauWords),
     kotlin = kotlinWords,
+    csharp = csharpWords,
 }
 
 local macros = {
@@ -134,7 +173,58 @@ local macros = {
     ["kt_data"]      = { "data class Name(val id: Int, val name: String)" },
     ["kt_when"]      = { "when (x) {", "    1 -> ", "    else -> ", "}" },
     ["kt_for"]       = { "for (i in 1..10) {", "    ", "}" },
-    ["kt_if"]        = { "if (condition) {", "    ", "}" }
+    ["kt_if"]        = { "if (condition) {", "    ", "}" },
+
+    -- C# & MonoGame Macros
+    ["cs_main"]      = { "using System;", "", "class Program", "{", "    static void Main(string[] args)", "    {", '        Console.WriteLine("Hello from C#!");', "    }", "}" },
+    ["cs_class"]     = { "public class Name", "{", "    ", "}" },
+    ["cs_if"]        = { "if (condition)", "{", "    ", "}" },
+    ["cs_for"]       = { "for (int i = 0; i < 10; i++)", "{", "    ", "}" },
+    ["cs_foreach"]   = { "foreach (var item in collection)", "{", "    ", "}" },
+    ["cs_while"]     = { "while (condition)", "{", "    ", "}" },
+    ["cs_switch"]    = { "switch (value)", "{", "    case 0:", "        break;", "    default:", "        break;", "}" },
+    ["cs_prop"]      = { "public int Value { get; set; }" },
+    ["cs_cw"]        = { 'Console.WriteLine("");' },
+    ["mg_game"]      = {
+        "using Microsoft.Xna.Framework;",
+        "using Microsoft.Xna.Framework.Graphics;",
+        "using Microsoft.Xna.Framework.Input;",
+        "",
+        "public class Game1 : Game",
+        "{",
+        "    private GraphicsDeviceManager _graphics;",
+        "    private SpriteBatch _spriteBatch;",
+        "",
+        "    public Game1()",
+        "    {",
+        "        _graphics = new GraphicsDeviceManager(this);",
+        '        Content.RootDirectory = "Content";',
+        "        IsMouseVisible = true;",
+        "    }",
+        "",
+        "    protected override void LoadContent()",
+        "    {",
+        "        _spriteBatch = new SpriteBatch(GraphicsDevice);",
+        "    }",
+        "",
+        "    protected override void Update(GameTime gameTime)",
+        "    {",
+        "        if (Keyboard.GetState().IsKeyDown(Keys.Escape)) Exit();",
+        "        float dt = (float)gameTime.ElapsedGameTime.TotalSeconds;",
+        "        base.Update(gameTime);",
+        "    }",
+        "",
+        "    protected override void Draw(GameTime gameTime)",
+        "    {",
+        "        GraphicsDevice.Clear(Color.CornflowerBlue);",
+        "        _spriteBatch.Begin(samplerState: SamplerState.PointClamp);",
+        "        _spriteBatch.End();",
+        "        base.Draw(gameTime);",
+        "    }",
+        "}",
+    },
+    ["mg_draw"]      = { "_spriteBatch.Begin(samplerState: SamplerState.PointClamp);", "    ", "_spriteBatch.End();" },
+    ["mg_key"]       = { "var ks = Keyboard.GetState();", "if (ks.IsKeyDown(Keys.Escape)) Exit();" },
 }
 
 -- In Kotlin tabs the short names expand to the Kotlin versions
@@ -143,10 +233,20 @@ local kotlinAliases = {
     when = "kt_when", ["for"] = "kt_for", ["if"] = "kt_if"
 }
 
+
+local csharpAliases = {
+    main = "cs_main", class = "cs_class", ["if"] = "cs_if", ["for"] = "cs_for",
+    foreach = "cs_foreach", ["while"] = "cs_while", switch = "cs_switch",
+    prop = "cs_prop", cw = "cs_cw",
+}
+
 local function getMacro(word, mode)
     if mode == "kotlin" then
         word = kotlinAliases[word] or word
         return word:match("^kt_") and macros[word] or nil
+    elseif mode == "csharp" then
+        word = csharpAliases[word] or word
+        return (word:match("^cs_") or word:match("^mg_")) and macros[word] or nil
     end
     return macros[word]
 end

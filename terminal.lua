@@ -312,8 +312,13 @@ function Terminal.contains(mx, my)
     return mx >= tx and mx <= tx + tw and my >= ty and my <= ty + th
 end
 
--- "main.lua:12: message" -> file, 12, message
+-- "main.lua:12: message" or "Game1.cs(12,5): error CS1002: ; expected" -> file, 12, message
 function Terminal.parseLocation(line)
+    local csFile, csRow, csMsg = line:match("([^%s:\"'%(%)%[%]]+%.cs)%((%d+),%d+%):%s*(.*)")
+    if csFile then
+        csMsg = csMsg:gsub("%s*%[[^%]]+%.csproj%]%s*$", "")
+        return csFile, tonumber(csRow), csMsg
+    end
     local file, row, msg = line:match("([^%s:\"'%(%)%[%]]+%.%a+):(%d+):?%s*(.*)")
     if file then return file, tonumber(row), msg end
 end

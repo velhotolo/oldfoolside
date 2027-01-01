@@ -714,7 +714,7 @@ function love.keypressed(key, _, isRepeat)
         if activeT and activeT.toggleMode then
             local newMode = activeT:toggleMode()
             if statusbar and statusbar.set then
-                statusbar.set("Language mode switched to: " .. newMode:upper())
+                statusbar.set("Language mode switched to: " .. ((newMode == "csharp") and "C#" or newMode:upper()))
             end
         end
         return
@@ -1087,7 +1087,7 @@ local function drawPane(tab, offsetX, paneW, isFocused)
                 end
             end
 
-            -- Syntax text (aware of tab.mode: lua, luau, kotlin)
+            -- Syntax text (aware of tab.mode: lua, luau, kotlin, csharp)
             love.graphics.setColor(1, 1, 1)
             local coloredText = line
             if syntax and syntax.highlightSyntax then

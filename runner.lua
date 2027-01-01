@@ -1,5 +1,5 @@
 -- =========================================================================
--- RUNNER.LUA - Multi-language runner (LOVE2D, Kotlin, and Rojo live-sync)
+-- RUNNER.LUA - Multi-language runner (LOVE2D, Kotlin, C#/MonoGame, and Rojo live-sync)
 -- =========================================================================
 local jobs = require("jobs")
 local sq = jobs.quote
@@ -29,6 +29,85 @@ end
 local function isKotlinTab(tab)
     if not tab then return false end
     return tab.mode == "kotlin" or (tab.name and tab.name:match("%.kts?$") ~= nil)
+end
+
+
+local function isCSharpTab(tab)
+    if not tab then return false end
+    return tab.mode == "csharp" or (tab.name and tab.name:match("%.cs$") ~= nil)
+end
+
+local cachedDotnetBin = nil
+local function findDotnetBin()
+    if cachedDotnetBin and fileExists(cachedDotnetBin) then return cachedDotnetBin end
+    local h = io.popen("command -v dotnet 2>/dev/null")
+    if h then
+        local p = (h:read("*l") or ""):match("^%s*(.-)%s*$")
+        h:close()
+        if p ~= "" and fileExists(p) then
+            cachedDotnetBin = p
+            return p
+        end
+    end
+    local home = os.getenv("HOME") or ""
+    for _, c in ipairs({
+        home .. "/.dotnet/dotnet",
+        "/usr/bin/dotnet",
+        "/usr/local/bin/dotnet",
+        "/usr/share/dotnet/dotnet",
+        "/opt/dotnet/dotnet",
+    }) do
+        if fileExists(c) then
+            cachedDotnetBin = c
+            return c
+        end
+    end
+    return nil
+end
+
+local function hasCsprojInDir(dir)
+    if not dir or dir == "" then return false end
+    local h = io.popen("ls -1 " .. sq(dir) .. "/*.csproj 2>/dev/null")
+    if not h then return false end
+    local first = h:read("*l")
+    h:close()
+    return first ~= nil and first ~= ""
+end
+
+local function findCsprojDir(startDir)
+    if not startDir or startDir == "" then return nil end
+    local dir = startDir:gsub("[/\\]+$", "")
+    if dir == "" then dir = "/" end
+    for _ = 1, 12 do
+        if hasCsprojInDir(dir) then return dir end
+        if dir == "/" then break end
+        local parent = dir:match("^(.*)/[^/]+$")
+        if not parent or parent == "" then parent = "/" end
+        if parent == dir then break end
+        dir = parent
+    end
+    return nil
+end
+
+local function markCSharpError(line, tabs, Terminal, statusbar)
+    local file, row, msg = line:match("([^%s:\"'%(%)%[%]]+%.cs)%((%d+),%d+%):%s*error%s+([^\r\n]+)")
+    if not file then return false end
+    row = tonumber(row)
+    msg = msg:gsub("%s*%[[^%]]+%.csproj%]%s*$", "")
+    local idx = Terminal.findTab(tabs, file)
+    local tab = idx and tabs[idx]
+    if not tab then
+        local baseName = file:match("([^/\\]+)$") or file
+        for _, t in ipairs(tabs) do
+            if t.name == baseName then tab = t; break end
+        end
+    end
+    if tab then
+        tab.errorLine = row
+        tab.errorMsg = "[C# ERROR] Line " .. row .. ": " .. msg
+    end
+    statusbar.set((file:match("([^/\\]+)$") or file) .. ":" .. row .. ": " .. msg, true)
+    return true
 end
 
 local function isLuauTab(tab)
@@ -354,6 +433,70 @@ function runner.run(tabs, projectDir, activeTab, Terminal, statusbar)
         return true, "Compiling Kotlin (" .. activeTab.name .. ")..."
     end
 
+
+    -- 1b. C# / MONOGAME FLOW (dotnet run in nearest .csproj folder)
+    if isCSharpTab(activeTab) then
+        local dotnetBin = findDotnetBin()
+        if not dotnetBin then
+            return false, "'dotnet' SDK not found! Install .NET SDK to build/run C# & MonoGame."
+        end
+
+        local okActive, activePath = activeTab:save(projectDir, false)
+        if not okActive then
+            return false, "Failed to save: " .. tostring(activePath)
+        end
+        activeTab.errorLine = nil
+        activeTab.errorMsg = nil
+
+        local fileDir = (activePath or activeTab.filepath or ""):match("^(.*)[/\\][^/\\]+$") or projectDir
+        local csprojDir = findCsprojDir(fileDir) or findCsprojDir(projectDir)
+        if not csprojDir then
+            if Terminal and Terminal.open then
+                Terminal.open(fileDir, false)
+                Terminal.addLine("[C#] No .csproj found in " .. fileDir .. " (or parent folders).")
+                Terminal.addLine("[C#] Tip: create a MonoGame project with: dotnet new mgdesktopgl")
+            end
+            return false, "No .csproj found! Create one in Terminal (F3): dotnet new mgdesktopgl"
+        end
+
+        -- Save any other modified C# tabs inside this project
+        for _, tab in ipairs(tabs) do
+            if isCSharpTab(tab) and tab ~= activeTab then
+                if tab.filepath and tab.filepath:sub(1, #csprojDir + 1) == csprojDir .. "/" and tab:isModified() then
+                    local ok, err = tab:save(csprojDir, false)
+                    if not ok then return false, "Failed to save: " .. tostring(err) end
+                end
+                tab.errorLine = nil
+                tab.errorMsg = nil
+            end
+        end
+
+        if runner.gameJob then jobs.stop(runner.gameJob) end
+        Terminal.setWorkingDir(csprojDir)
+        Terminal.open(csprojDir, false)
+        Terminal.addLine("=== DOTNET RUN (" .. csprojDir .. ") ===")
+
+        local marked = false
+        runner.gameJob = jobs.start({
+            cwd = csprojDir,
+            cmd = (jobs.hasProgram("stdbuf") and "stdbuf -oL -eL " or "") .. sq(dotnetBin) .. " run",
+            onLine = function(line)
+                Terminal.addLine(line)
+                if not marked and markCSharpError(line, tabs, Terminal, statusbar) then
+                    marked = true
+                end
+            end,
+            onDone = function(code, stopped)
+                if code == 127 then
+                    statusbar.set("'dotnet' was not found in PATH.", true)
+                elseif not stopped and not marked then
+                    statusbar.set("dotnet run finished (exit code " .. code .. ")", code ~= 0)
+                end
+            end,
+        })
+        return true, "Building & running C# / MonoGame (" .. csprojDir .. ")..."
+    end
+
     -- 2. ROBLOX / ROJO LIVE-SYNC FLOW (.luau tabs or any file inside a Rojo project)
     local rojoRoot = activeTab and runner.findRojoProjectRoot(activeTab.filepath) or nil
     if isLuauTab(activeTab) or rojoRoot then
@@ -397,7 +540,7 @@ function runner.run(tabs, projectDir, activeTab, Terminal, statusbar)
     -- Only tabs that belong to this project matter: same folder, below it, or new
     local projectTabs = {}
     for _, tab in ipairs(tabs) do
-        if not isKotlinTab(tab) and not isLuauTab(tab)
+        if not isKotlinTab(tab) and not isLuauTab(tab) and not isCSharpTab(tab)
             and (not tab.filepath or tab.filepath:sub(1, #targetDir + 1) == targetDir .. "/") then
             table.insert(projectTabs, tab)
         end
@@ -469,7 +612,7 @@ end
 -- Executes the active .lua file directly inside the integrated Terminal [F7]
 function runner.runLuaInTerminal(activeTab, projectDir, Terminal, statusbar, tabs)
     if not activeTab then return false, "No active tab." end
-    if isKotlinTab(activeTab) or isLuauTab(activeTab) then
+    if isKotlinTab(activeTab) or isLuauTab(activeTab) or isCSharpTab(activeTab) then
         return false, "Active tab is not a Lua (.lua) file."
     end
     if Terminal.isRunning() then

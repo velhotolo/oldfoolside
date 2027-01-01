@@ -8,6 +8,7 @@ local modeColors = {
     lua    = { 0.40, 0.75, 1.00 },
     luau   = { 0.25, 0.85, 0.75 },
     kotlin = { 0.68, 0.45, 1.00 },
+    csharp = { 0.36, 0.85, 0.42 },
 }
 
 function abyss.set(msg, isError)
@@ -36,7 +37,7 @@ function abyss.draw(font, tab, rojoActive, rojoPort)
     local hintX = w - hintW - 15
 
     local mode = (tab and tab.mode) or "lua"
-    local modeLabel = mode:upper()
+    local modeLabel = (mode == "csharp") and "C#" or mode:upper()
     local modeColor = modeColors[mode] or { 0.75, 0.78, 0.85 }
     local padX = 8
     local badgeW = font:getWidth(modeLabel) + padX * 2

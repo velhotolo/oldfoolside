@@ -1,5 +1,5 @@
 -- =========================================================================
--- TAB.LUA - Tab Buffer with Debounced Error Check (Lua / Luau / Kotlin)
+-- TAB.LUA - Tab Buffer with Debounced Error Check (Lua / Luau / Kotlin / C#)
 -- =========================================================================
 local utf8 = require("utf8")
 local Formatter = require("formatter")
@@ -42,7 +42,7 @@ local function cloneLines(lines)
 end
 
 local function stripInlineComment(line, mode)
-    if mode == "kotlin" then
+    if mode == "kotlin" or mode == "csharp" then
         return line:gsub("//.*$", "")
     end
     return line:gsub("%-%-.*$", "")
@@ -60,7 +60,9 @@ end
 local function detectMode(name, filepath)
     local target = name or ""
     local path = filepath or ""
-    if target:match("%.kts?$") or path:match("%.kts?$") then
+    if target:match("%.cs$") or path:match("%.cs$") then
+        return "csharp"
+    elseif target:match("%.kts?$") or path:match("%.kts?$") then
         return "kotlin"
     elseif target:match("%.luau$") or path:match("%.luau$") then
         return "luau"
@@ -110,12 +112,14 @@ function tab:toggleMode()
         self.mode = "luau"
     elseif self.mode == "luau" then
         self.mode = "kotlin"
+    elseif self.mode == "kotlin" then
+        self.mode = "csharp"
     else
         self.mode = "lua"
     end
     -- A tab that was never saved follows the language in its extension too
     if not self.filepath then
-        local ext = (self.mode == "kotlin") and ".kt" or ("." .. self.mode)
+        local ext = (self.mode == "kotlin") and ".kt" or ((self.mode == "csharp") and ".cs" or ("." .. self.mode))
         self.name = self.name:gsub("%.[%w]+$", "") .. ext
     end
     self:checkErrors()
@@ -179,7 +183,9 @@ function tab:confirmRename(projectDir)
     end
 
     self.name = newName
-    if newName:match("%.kts?$") then
+    if newName:match("%.cs$") then
+        self.mode = "csharp"
+    elseif newName:match("%.kts?$") then
         self.mode = "kotlin"
     elseif newName:match("%.luau$") then
         self.mode = "luau"
@@ -231,8 +237,8 @@ function tab:checkErrors()
             self.errorLine = nil
             self.errorMsg = nil
         end
-    elseif self.mode == "kotlin" then
-        -- Kotlin compilation happens asynchronously on F5 so typing never freezes
+    elseif self.mode == "kotlin" or self.mode == "csharp" then
+        -- Kotlin / C# compilation happens asynchronously on F5 so typing never freezes
         self.errorLine = nil
         self.errorMsg = nil
     end
@@ -338,7 +344,7 @@ function tab:insertText(text)
 
     local leadingSpaces, keyword = newLine:match("^( +)(%S+)$")
     if leadingSpaces and #leadingSpaces >= INDENT_SIZE then
-        local closes = keyword == "}" or (self.mode ~= "kotlin"
+        local closes = keyword == "}" or (self.mode ~= "kotlin" and self.mode ~= "csharp"
             and (keyword == "end" or keyword == "else" or keyword == "until"))
         if closes and isAtBodyIndent(self, #leadingSpaces) then
             self.lines[self.cy] = string.sub(newLine, INDENT_SIZE + 1)
@@ -383,7 +389,7 @@ end
 function tab:opensBlock(line)
     local clean = stripInlineComment(line, self.mode)
     if clean:match("[{%(]%s*$") then return true end
-    if self.mode == "kotlin" then return false end
+    if self.mode == "kotlin" or self.mode == "csharp" then return false end
     return (clean:match("%f[%w_]then%s*$")
         or clean:match("%f[%w_]do%s*$")
         or clean:match("%f[%w_]else%s*$")
@@ -466,7 +472,7 @@ end
 -- Comments or uncomments the current line or the selected ones
 function tab:toggleComment()
     local first, last = self:selectedRows()
-    local mark = (self.mode == "kotlin") and "//" or "--"
+    local mark = (self.mode == "kotlin" or self.mode == "csharp") and "//" or "--"
     local minIndent, allCommented = math.huge, true
     for i = first, last do
         local indent, rest = self.lines[i]:match("^(%s*)(.*)$")
