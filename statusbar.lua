@@ -89,8 +89,15 @@ function statusbar.draw(font, tab, rojoActive, rojoPort)
         love.graphics.setColor(0.95, 0.30, 0.30)
         love.graphics.print(statusbar.prompt, 15, y + 7)
     elseif tab and tab.errorMsg and not fresh then
+        local msg = tab.errorMsg
+        if tab.errorsByLine and tab.cy and tab.errorsByLine[tab.cy] and #tab.errorsByLine[tab.cy] > 0 then
+            local d = tab.errorsByLine[tab.cy][1]
+            local total = tab.errors and #tab.errors or 1
+            local extra = (total > 1) and string.format(" (%d issues)", total) or ""
+            msg = string.format("[C#] Line %d:%d: %s%s", d.line, d.col or 1, d.msg, extra)
+        end
         love.graphics.setColor(0.95, 0.30, 0.30)
-        love.graphics.print(tab.errorMsg, 15, y + 7)
+        love.graphics.print(msg, 15, y + 7)
     else
         if statusbar.isError then
             love.graphics.setColor(0.95, 0.30, 0.30)

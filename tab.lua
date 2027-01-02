@@ -1,3 +1,4 @@
+local csharpLint = require("csharp_lint")
 -- =========================================================================
 -- TAB.LUA - Tab Buffer with Debounced Error Check (Lua / Luau / Kotlin / C#)
 -- =========================================================================
@@ -87,6 +88,8 @@ function tab:new(name, lines, filepath)
         selEnd            = nil,
         errorLine         = nil,
         errorMsg          = nil,
+        errors            = {},
+        errorsByLine      = {},
         errorCheckPending = false,
         errorTimer        = 0,
         history           = {},
@@ -198,6 +201,8 @@ end
 
 function tab:checkErrors()
     self.errorCheckPending = false
+    self.errors = {}
+    self.errorsByLine = {}
     local code = table.concat(self.lines, "\n")
 
     if self.mode == "lua" then
@@ -237,10 +242,30 @@ function tab:checkErrors()
             self.errorLine = nil
             self.errorMsg = nil
         end
-    elseif self.mode == "kotlin" or self.mode == "csharp" then
-        -- Kotlin / C# compilation happens asynchronously on F5 so typing never freezes
+    elseif self.mode == "csharp" then
+        local diags = csharpLint.check(self.lines)
+        self.errors = diags
+        local byLine = {}
+        for _, d in ipairs(diags) do
+            byLine[d.line] = byLine[d.line] or {}
+            table.insert(byLine[d.line], d)
+        end
+        self.errorsByLine = byLine
+        if #diags > 0 then
+            local first = diags[1]
+            self.errorLine = first.line
+            local extra = (#diags > 1) and string.format(" (+%d more)", #diags - 1) or ""
+            self.errorMsg = string.format("[C#] Line %d: %s%s", first.line, first.msg, extra)
+        else
+            self.errorLine = nil
+            self.errorMsg = nil
+        end
+    elseif self.mode == "kotlin" then
+        -- Kotlin compilation happens asynchronously on F5 so typing never freezes
         self.errorLine = nil
         self.errorMsg = nil
+        self.errors = {}
+        self.errorsByLine = {}
     end
 end
 

@@ -1047,10 +1047,13 @@ local function drawPane(tab, offsetX, paneW, isFocused)
 
         if y + lineH >= barH and y <= h - 34 then
             love.graphics.setScissor(offsetX, barH, paneW, h - barH - 34)
-            -- Error indicator
-            if tab.errorLine == i then
-                love.graphics.setColor(0.70, 0.15, 0.20, 0.35)
+            -- Error indicator (supports single errorLine and multi-error diagnostics)
+            local lineDiags = tab.errorsByLine and tab.errorsByLine[i]
+            if tab.errorLine == i or (lineDiags and #lineDiags > 0) then
+                love.graphics.setColor(0.70, 0.15, 0.20, 0.30)
                 love.graphics.rectangle("fill", offsetX, y, paneW, lineH)
+                love.graphics.setColor(0.98, 0.28, 0.28, 0.95)
+                love.graphics.circle("fill", offsetX + 8, y + lineH * 0.5, 3.5)
             end
 
             -- Current active line subtle highlight
@@ -1107,6 +1110,31 @@ local function drawPane(tab, offsetX, paneW, isFocused)
                 if ok and res then coloredText = res end
             end
             love.graphics.print(coloredText, x0, y)
+
+            -- Wavy red squiggly underline under C# diagnostic tokens
+            if lineDiags and #lineDiags > 0 then
+                love.graphics.setColor(0.98, 0.28, 0.28, 0.95)
+                love.graphics.setLineWidth(1.5)
+                local baseY = y + lineH - 2
+                for _, d in ipairs(lineDiags) do
+                    local cStart = math.max(1, d.col or 1)
+                    local cLen = math.max(1, d.len or 1)
+                    local sx = x0 + safeWidth(codeFont, safeSub(line, 1, cStart - 1))
+                    local sw = math.max(8, safeWidth(codeFont, safeSub(line, cStart, cStart + cLen - 1)))
+                    local pts = {}
+                    local step = 4
+                    local xPos = sx
+                    local up = true
+                    while xPos <= sx + sw do
+                        pts[#pts + 1] = xPos
+                        pts[#pts + 1] = up and (baseY - 2) or baseY
+                        up = not up
+                        xPos = xPos + step
+                    end
+                    if #pts >= 4 then love.graphics.line(pts) end
+                end
+                love.graphics.setLineWidth(1)
+            end
         end
     end
 
